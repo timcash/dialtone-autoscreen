@@ -14,7 +14,7 @@ import (
 
 func isAutoscreenAction(cmd string) bool {
 	switch cmd {
-	case "ensure", "open", "goto", "reload", "shot", "tabs", "window", "fullscreen", "front", "eval", "click", "type", "key", "displays", "windows":
+	case "ensure", "open", "goto", "reload", "shot", "view", "tabs", "window", "fullscreen", "front", "eval", "click", "type", "key", "displays", "windows":
 		return true
 	default:
 		return false
@@ -30,6 +30,9 @@ func printJSON(w io.Writer, v any) int {
 
 func runAutoscreenAction(action string, args []string, stdout, stderr io.Writer) int {
 	node, rest := extractNodeFlag(args)
+	if action == "view" {
+		return cmdView(node, rest, stdout, stderr)
+	}
 	if node != "" {
 		return runOnRemoteNode(node, action, rest, stdout, stderr)
 	}

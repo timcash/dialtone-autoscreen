@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 )
 
 var blobTicketRe = regexp.MustCompile(`iroh-blobs://ticket/[^\s"']+|blob[a-z0-9]{20,}`)
@@ -130,13 +130,21 @@ func runRemoteShot(dtBin, node string, subArgs []string, stdout, stderr io.Write
 		localOut = "autoscreen-shot.png"
 	}
 
+	remoteTmpName := fmt.Sprintf("autoscreen-shot-%d.png", time.Now().UnixNano())
 	remoteParts := make([]string, 0, len(forward)+6)
-	remoteParts = append(remoteParts, "& $dt", "autoscreen", "shot", "--out", "'-'", "--base64", "--json")
+	remoteParts = append(remoteParts, "& $dt", "autoscreen", "shot", "--out", "$tmp")
 	for _, a := range forward {
 		remoteParts = append(remoteParts, shellQuoteRemote(a))
 	}
-	psLine := `$dt = Join-Path $HOME '.dialtone\bin\dialtone.exe'; if (-not (Test-Path $dt)) { $dt = 'dialtone' }; ` +
-		strings.Join(remoteParts, " ")
+	psLine := fmt.Sprintf(
+		`$ErrorActionPreference = 'Stop'; `+
+			`$dt = Join-Path $HOME '.dialtone\bin\dialtone.exe'; if (-not (Test-Path $dt)) { $dt = 'dialtone' }; `+
+			`$tmp = Join-Path ([IO.Path]::GetTempPath()) %s; `+
+			`try { %s | Out-Null; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & $dt blob share $tmp } `+
+			`finally { Remove-Item -Force -ErrorAction SilentlyContinue $tmp }`,
+		shellQuoteRemote(remoteTmpName),
+		strings.Join(remoteParts, " "),
+	)
 
 	var rawOut, rawErr bytes.Buffer
 	cmd := exec.Command(dtBin, "exec", "--node", node, "--shell", "powershell", "--", psLine)
@@ -148,26 +156,49 @@ func runRemoteShot(dtBin, node string, subArgs []string, stdout, stderr io.Write
 	}
 
 	body := rawOut.String()
-	const beginMarker = "AUTOSCREEN_PNG_BEGIN"
-	const endMarker = "AUTOSCREEN_PNG_END"
-	iStart := strings.Index(body, beginMarker)
-	iEnd := strings.Index(body, endMarker)
-	if iStart < 0 || iEnd <= iStart {
-		_, _ = fmt.Fprintf(stderr, "remote shot on %s did not return PNG payload\n", node)
+	var shareDoc map[string]any
+	if idx := strings.LastIndexByte(body, '{'); idx >= 0 {
+		_ = json.Unmarshal([]byte(body[idx:]), &shareDoc)
+	}
+	ticket, _ := shareDoc["ticket_uri"].(string)
+	if ticket == "" {
+		ticket = blobTicketRe.FindString(body)
+	}
+	if ticket == "" {
+		_, _ = fmt.Fprintf(stderr, "remote shot on %s did not return blob ticket:\n%s\n", node, strings.TrimSpace(body))
 		return 1
 	}
-	rawB64 := body[iStart+len(beginMarker) : iEnd]
-	cleanB64 := strings.Map(func(r rune) rune {
-		if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
-			return -1
-		}
-		return r
-	}, rawB64)
-	pngBytes, err := base64.StdEncoding.DecodeString(cleanB64)
+
+	pullOut, err := exec.Command(dtBin, "blob", "pull", ticket).CombinedOutput()
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "decode remote screenshot PNG failed: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "dialtone blob pull failed: %v (%s)\n", err, strings.TrimSpace(string(pullOut)))
 		return 1
 	}
+	var pullDoc map[string]any
+	if idx := strings.IndexByte(string(pullOut), '{'); idx >= 0 {
+		_ = json.Unmarshal(pullOut[idx:], &pullDoc)
+	}
+	blake3Hash, _ := pullDoc["blake3_hash"].(string)
+	if blake3Hash == "" {
+		blake3Hash, _ = shareDoc["blake3_hash"].(string)
+	}
+	if blake3Hash == "" {
+		_, _ = fmt.Fprintf(stderr, "dialtone blob pull did not report blake3_hash: %s\n", strings.TrimSpace(string(pullOut)))
+		return 1
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	blobDataPath := filepath.Join(home, ".dialtone", "blobs", "data", blake3Hash+".data")
+	pngBytes, err := os.ReadFile(blobDataPath)
+	if err != nil || len(pngBytes) == 0 {
+		_, _ = fmt.Fprintf(stderr, "failed to read pulled blob data at %s: %v\n", blobDataPath, err)
+		return 1
+	}
+
 	outBytes := pngBytes
 	isJPEG := len(pngBytes) >= 2 && pngBytes[0] == 0xff && pngBytes[1] == 0xd8
 	if isJPEG && strings.HasSuffix(strings.ToLower(localOut), ".png") {
@@ -188,15 +219,14 @@ func runRemoteShot(dtBin, node string, subArgs []string, stdout, stderr io.Write
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
-	resp := map[string]any{}
-	if mIdx := strings.Index(body, "AUTOSCREEN_META:"); mIdx >= 0 {
-		metaRest := body[mIdx+len("AUTOSCREEN_META:") : iStart]
-		_ = json.Unmarshal([]byte(strings.TrimSpace(metaRest)), &resp)
+	resp := map[string]any{
+		"ok":          true,
+		"node":        node,
+		"out":         localOut,
+		"bytes":       len(outBytes),
+		"ticket_uri":  ticket,
+		"blake3_hash": blake3Hash,
 	}
-	resp["ok"] = true
-	resp["node"] = node
-	resp["out"] = localOut
-	resp["bytes"] = len(outBytes)
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(resp)

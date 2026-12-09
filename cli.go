@@ -42,6 +42,8 @@ Monitor control commands (pass --node build-1 from a remote laptop to control bu
                            Reload the active monitor tab
   shot [--out FILE.png] [--node PEER] [--match SUBSTR] [--full-page] [--port 9222]
                            Capture a PNG screenshot of the monitor browser (blob transfer for --node)
+  view [--node PEER] [--out FILE.png] [--image LOCAL.png] [--match SUBSTR] [--port 9222]
+                           Capture a monitor screenshot over Dialtone blob and display it fullscreen locally
   tabs [--node PEER] [--port 9222]
                            List open page tabs on the monitor browser
   window [--node PEER] [--match SUBSTR] [--port 9222]
