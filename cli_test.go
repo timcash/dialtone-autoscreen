@@ -272,3 +272,73 @@ func TestCDPEndToEndCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestIOSAndXcodeParsingAndDryRun(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"ios", "help"}, &out, &errBuf); code != 0 {
+		t.Fatalf("ios help exit=%d stderr=%s", code, errBuf.String())
+	}
+	for _, want := range []string{"devices", "install", "launch", "shot", "tap", "type", "swipe", "logs"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("ios help missing %q", want)
+		}
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"xcode", "help"}, &out, &errBuf); code != 0 {
+		t.Fatalf("xcode help exit=%d stderr=%s", code, errBuf.String())
+	}
+	for _, want := range []string{"status", "build", "test", "archive", "testflight"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("xcode help missing %q", want)
+		}
+	}
+
+	sampleDevicectl := []byte(`{
+		"result": {
+			"devices": [{
+				"identifier": "88CD6555-86EF-5AE3-BA4A-6A48BF2BBDFE",
+				"connectionProperties": {"pairingState": "paired", "tunnelState": "connected"},
+				"deviceProperties": {"name": "tim", "osVersionNumber": "27.2.1", "developerModeStatus": "enabled", "ddiServicesAvailable": true},
+				"hardwareProperties": {"marketingName": "iPhone 13", "udid": "00008110-0011223344"}
+			}]
+		}
+	}`)
+	phys := parseDevicectlJSON(sampleDevicectl)
+	if len(phys) != 1 || phys[0].Name != "tim" || !phys[0].DDIAvailable || phys[0].Model != "iPhone 13" {
+		t.Fatalf("unexpected devicectl parse: %+v", phys)
+	}
+
+	sampleSimctl := []byte(`{
+		"devices": {
+			"com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
+				{"name": "iPhone 17 Pro", "udid": "SIM-UDID-1", "state": "Booted", "isAvailable": true},
+				{"name": "iPad Pro", "udid": "SIM-IPAD", "state": "Shutdown", "isAvailable": true}
+			]
+		}
+	}`)
+	sims := parseSimctlJSON(sampleSimctl)
+	if len(sims) != 1 || sims[0].UDID != "SIM-UDID-1" || sims[0].State != "Booted" {
+		t.Fatalf("unexpected simctl parse: %+v", sims)
+	}
+
+	if q := shellQuoteBash("dialtone://pair?a='1'"); q != `'dialtone://pair?a='\''1'\'''` {
+		t.Fatalf("unexpected bash quote: %s", q)
+	}
+
+	// Verify xcode testflight --dry-run works hermetically off macOS
+	tmpProj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tmpProj, "ios", "Dialtone.xcodeproj"), 0o755); err != nil {
+		t.Fatalf("mkdir xcodeproj: %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"xcode", "testflight", "--project", tmpProj, "--build-number", "12", "--dry-run"}, &out, &errBuf); code != 0 {
+		t.Fatalf("xcode testflight dry-run exit=%d stderr=%s", code, errBuf.String())
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil || doc["ok"] != true || doc["dry_run"] != true {
+		t.Fatalf("unexpected dry-run output: %s", out.String())
+	}
+}

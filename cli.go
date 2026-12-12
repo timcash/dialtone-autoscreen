@@ -14,7 +14,7 @@ import (
 
 const (
 	pluginName    = "autoscreen"
-	pluginVersion = "0.1.0"
+	pluginVersion = "0.2.0"
 	pluginRuntime = "go"
 )
 
@@ -64,6 +64,26 @@ Monitor control commands (pass --node build-1 from a remote laptop to control bu
                            Place fullscreen Chrome across all physical Windows displays (timcash/autoscreen)
   windows [--node PEER] [--pid PID]
                            List visible Windows desktop windows via Win32 EnumWindows
+
+iOS & Xcode control commands (pass --node rosie from any Linux/Windows/macOS peer):
+  ios devices [--node PEER]
+                           List connected physical iPhones (devicectl) and iOS Simulators (simctl)
+  ios install --project DIR [--scheme Dialtone] [--app PATH] [--device auto|sim|UDID] [--node PEER]
+                           Build and install .app onto connected iPhone or Simulator
+  ios launch <bundle-id> [--url URL] [--args ARGS] [--device auto|sim|UDID] [--node PEER]
+                           Launch iOS app or open deep-link (e.g. dialtone://pair?...)
+  ios shot [--out FILE.png] [--device auto|sim|UDID] [--node PEER]
+                           Capture PNG screenshot from iPhone/Simulator over Dialtone blob
+  ios tap --x X --y Y [--device auto|sim|UDID] [--node PEER]
+                           Tap coordinates on Simulator or iPhone Mirroring window
+  ios type <text> [--enter] [--device auto|sim|UDID] [--node PEER]
+                           Type text into Simulator or iPhone Mirroring window
+  ios swipe --x1 X1 --y1 Y1 --x2 X2 --y2 Y2 [--device auto|sim|UDID] [--node PEER]
+                           Swipe gesture on Simulator or iPhone Mirroring window
+  ios logs <bundle-id> [--last 2m] [--lines 80] [--device auto|sim|UDID] [--node PEER]
+                           Read recent OSLog output from Simulator or connected iPhone
+  xcode <status|build|test|archive|testflight> --project DIR [--node PEER]
+                           Control Xcode builds, XCTests, archives, and TestFlight releases over metal
 
 Plugin commands:
   status [--json]          Print plugin identity and runtime state

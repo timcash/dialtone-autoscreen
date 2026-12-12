@@ -69,6 +69,14 @@ func shellQuoteRemote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
+// shellQuoteBash quotes a single argument safely for POSIX bash.
+func shellQuoteBash(s string) string {
+	if s == "" {
+		return "''"
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // runOnRemoteNode executes `dialtone autoscreen <subcmd> <args...>` on the target
 // peer node over the Dialtone metal channel using `dialtone exec --node <peer>`.
 func runOnRemoteNode(node, subcmd string, subArgs []string, stdout, stderr io.Writer) int {
@@ -76,6 +84,14 @@ func runOnRemoteNode(node, subcmd string, subArgs []string, stdout, stderr io.Wr
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
+	}
+
+	// macOS/Unix targets: iOS & Xcode commands always run via bash on macOS peers (e.g. rosie).
+	if subcmd == "ios" || subcmd == "xcode" {
+		if subcmd == "ios" && len(subArgs) > 0 && (subArgs[0] == "shot" || subArgs[0] == "screenshot") {
+			return runRemoteUnixIOSShot(dtBin, node, subArgs[1:], stdout, stderr)
+		}
+		return runOnRemoteUnixNode(dtBin, node, subcmd, subArgs, stdout, stderr)
 	}
 
 	// Special path for `shot`: capture to a temp file on the remote peer, share as
@@ -107,9 +123,30 @@ func runOnRemoteNode(node, subcmd string, subArgs []string, stdout, stderr io.Wr
 	return 0
 }
 
-func runRemoteShot(dtBin, node string, subArgs []string, stdout, stderr io.Writer) int {
+func runOnRemoteUnixNode(dtBin, node, subcmd string, subArgs []string, stdout, stderr io.Writer) int {
+	parts := make([]string, 0, len(subArgs)+3)
+	parts = append(parts, `dialtone`, "autoscreen", shellQuoteBash(subcmd))
+	for _, a := range subArgs {
+		parts = append(parts, shellQuoteBash(a))
+	}
+	bashLine := `export PATH="$HOME/.dialtone/bin:$PATH"; ` + strings.Join(parts, " ")
+	cmd := exec.Command(dtBin, "exec", "--node", node, "--shell", "bash", "--timeout", "240s", "--", bashLine)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode()
+		}
+		_, _ = fmt.Fprintf(stderr, "dialtone autoscreen remote exec on %s failed: %v\n", node, err)
+		return 1
+	}
+	return 0
+}
+
+func runRemoteUnixIOSShot(dtBin, node string, subArgs []string, stdout, stderr io.Writer) int {
 	localOut := ""
-	forward := make([]string, 0, len(subArgs)+2)
+	forward := make([]string, 0, len(subArgs))
 	for i := 0; i < len(subArgs); i++ {
 		a := subArgs[i]
 		if a == "--out" && i+1 < len(subArgs) {
@@ -121,41 +158,37 @@ func runRemoteShot(dtBin, node string, subArgs []string, stdout, stderr io.Write
 			localOut = strings.TrimPrefix(a, "--out=")
 			continue
 		}
-		if a == "--share-blob" || a == "--base64" {
-			continue
-		}
 		forward = append(forward, a)
 	}
 	if localOut == "" {
-		localOut = "autoscreen-shot.png"
+		localOut = "ios-shot.png"
 	}
 
-	remoteTmpName := fmt.Sprintf("autoscreen-shot-%d.png", time.Now().UnixNano())
-	remoteParts := make([]string, 0, len(forward)+6)
-	remoteParts = append(remoteParts, "& $dt", "autoscreen", "shot", "--out", "$tmp")
+	remoteTmp := fmt.Sprintf("/tmp/autoscreen-ios-shot-%d.png", time.Now().UnixNano())
+	parts := []string{"dialtone", "autoscreen", "ios", "shot", "--out", shellQuoteBash(remoteTmp)}
 	for _, a := range forward {
-		remoteParts = append(remoteParts, shellQuoteRemote(a))
+		parts = append(parts, shellQuoteBash(a))
 	}
-	psLine := fmt.Sprintf(
-		`$ErrorActionPreference = 'Stop'; `+
-			`$dt = Join-Path $HOME '.dialtone\bin\dialtone.exe'; if (-not (Test-Path $dt)) { $dt = 'dialtone' }; `+
-			`$tmp = Join-Path ([IO.Path]::GetTempPath()) %s; `+
-			`try { %s | Out-Null; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & $dt blob share $tmp } `+
-			`finally { Remove-Item -Force -ErrorAction SilentlyContinue $tmp }`,
-		shellQuoteRemote(remoteTmpName),
-		strings.Join(remoteParts, " "),
+	bashLine := fmt.Sprintf(
+		`set -euo pipefail; export PATH="$HOME/.dialtone/bin:$PATH"; trap 'rm -f %s' EXIT; %s >/dev/null; dialtone blob share %s`,
+		shellQuoteBash(remoteTmp),
+		strings.Join(parts, " "),
+		shellQuoteBash(remoteTmp),
 	)
 
 	var rawOut, rawErr bytes.Buffer
-	cmd := exec.Command(dtBin, "exec", "--node", node, "--shell", "powershell", "--", psLine)
+	cmd := exec.Command(dtBin, "exec", "--node", node, "--shell", "bash", "--timeout", "90s", "--", bashLine)
 	cmd.Stdout = &rawOut
 	cmd.Stderr = &rawErr
 	if err := cmd.Run(); err != nil {
-		_, _ = fmt.Fprintf(stderr, "remote shot on %s failed: %v\n%s%s", node, err, rawOut.String(), rawErr.String())
+		_, _ = fmt.Fprintf(stderr, "remote ios shot on %s failed: %v\n%s%s", node, err, rawOut.String(), rawErr.String())
 		return 1
 	}
 
-	body := rawOut.String()
+	return pullRemoteShotBlob(dtBin, node, localOut, rawOut.String(), stdout, stderr)
+}
+
+func pullRemoteShotBlob(dtBin, node, localOut, body string, stdout, stderr io.Writer) int {
 	var shareDoc map[string]any
 	if idx := strings.LastIndexByte(body, '{'); idx >= 0 {
 		_ = json.Unmarshal([]byte(body[idx:]), &shareDoc)
@@ -231,6 +264,57 @@ func runRemoteShot(dtBin, node string, subArgs []string, stdout, stderr io.Write
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(resp)
 	return 0
+}
+
+func runRemoteShot(dtBin, node string, subArgs []string, stdout, stderr io.Writer) int {
+	localOut := ""
+	forward := make([]string, 0, len(subArgs)+2)
+	for i := 0; i < len(subArgs); i++ {
+		a := subArgs[i]
+		if a == "--out" && i+1 < len(subArgs) {
+			localOut = subArgs[i+1]
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--out=") {
+			localOut = strings.TrimPrefix(a, "--out=")
+			continue
+		}
+		if a == "--share-blob" || a == "--base64" {
+			continue
+		}
+		forward = append(forward, a)
+	}
+	if localOut == "" {
+		localOut = "autoscreen-shot.png"
+	}
+
+	remoteTmpName := fmt.Sprintf("autoscreen-shot-%d.png", time.Now().UnixNano())
+	remoteParts := make([]string, 0, len(forward)+6)
+	remoteParts = append(remoteParts, "& $dt", "autoscreen", "shot", "--out", "$tmp")
+	for _, a := range forward {
+		remoteParts = append(remoteParts, shellQuoteRemote(a))
+	}
+	psLine := fmt.Sprintf(
+		`$ErrorActionPreference = 'Stop'; `+
+			`$dt = Join-Path $HOME '.dialtone\bin\dialtone.exe'; if (-not (Test-Path $dt)) { $dt = 'dialtone' }; `+
+			`$tmp = Join-Path ([IO.Path]::GetTempPath()) %s; `+
+			`try { %s | Out-Null; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & $dt blob share $tmp } `+
+			`finally { Remove-Item -Force -ErrorAction SilentlyContinue $tmp }`,
+		shellQuoteRemote(remoteTmpName),
+		strings.Join(remoteParts, " "),
+	)
+
+	var rawOut, rawErr bytes.Buffer
+	cmd := exec.Command(dtBin, "exec", "--node", node, "--shell", "powershell", "--", psLine)
+	cmd.Stdout = &rawOut
+	cmd.Stderr = &rawErr
+	if err := cmd.Run(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "remote shot on %s failed: %v\n%s%s", node, err, rawOut.String(), rawErr.String())
+		return 1
+	}
+
+	return pullRemoteShotBlob(dtBin, node, localOut, rawOut.String(), stdout, stderr)
 }
 
 func shareFileAsDialtoneBlob(path string) (string, error) {
