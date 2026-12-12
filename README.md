@@ -1,8 +1,8 @@
 # dialtone-autoscreen
 
-`dialtone-autoscreen` is the Dialtone `autoscreen` plugin, built on [`timcash/autoscreen`](https://github.com/timcash/autoscreen), for controlling the physical monitor on a remote Windows server (such as `build-1`) directly over the Dialtone `metal` mesh without opening a browser on your laptop.
+`dialtone-autoscreen` is the Dialtone `autoscreen` plugin for controlling the physical monitor on a remote Windows server (such as `build-1`) directly over the Dialtone `metal` mesh without opening a browser on your laptop.
 
-- **Zero third-party Go dependencies:** stdlib-only Go CLI (`cli.go`, `cdp.go`, `autoscreen.go`, `remote.go`, `monitor_windows.go`) with an embedded RFC 6455 WebSocket Chrome DevTools Protocol client and embedded `scripts/chrome-debug-displays.ps1` from `timcash/autoscreen`.
+- **Zero third-party Go dependencies:** stdlib-only Go CLI (`cli.go`, `cdp.go`, `autoscreen.go`, `remote.go`, `monitor_windows.go`) with an embedded RFC 6455 WebSocket Chrome DevTools Protocol client and embedded `scripts/chrome-debug-displays.ps1`.
 - **Control `build-1`'s physical monitor from any node:** pass `--node build-1` from macOS or Linux to navigate, reload, fullscreen, click, type, evaluate JS, or capture PNG screenshots (transferred over Dialtone `blob share` / `blob pull`) on `build-1`'s interactive Session 1 console display.
 - **One binary, two roles:** runs as `./autoscreen.sh <cmd>` during development and as `dialtone autoscreen <cmd>` once installed as a `blob-binary` Dialtone plugin.
 
@@ -11,13 +11,13 @@
 Linux / macOS (`install.sh`):
 
 ```sh
-sh -c 's=$(curl -fsSL https://raw.githubusercontent.com/timcash/dialtone-autoscreen/main/install.sh) && eval "$s"'
+curl -fsSL https://dialtone.earth/releases/dialtone-autoscreen/install.sh | sh
 ```
 
 Windows PowerShell (`install.ps1`):
 
 ```powershell
-$s = curl.exe -fsSL https://raw.githubusercontent.com/timcash/dialtone-autoscreen/main/install.ps1 | Out-String; if ($LASTEXITCODE) { throw 'install.ps1 download failed' }; iex $s
+irm https://dialtone.earth/releases/dialtone-autoscreen/install.ps1 | iex
 ```
 
 Build and install locally into Dialtone:

@@ -4,16 +4,17 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$repo = if ($env:DIALTONE_AUTOSCREEN_REPO) { $env:DIALTONE_AUTOSCREEN_REPO } else { "timcash/dialtone-autoscreen" }
+$releaseBase = if ($env:DIALTONE_AUTOSCREEN_RELEASE_BASE_URL) { $env:DIALTONE_AUTOSCREEN_RELEASE_BASE_URL.TrimEnd('/') } else { "https://dialtone.earth/releases/dialtone-autoscreen" }
 $asset = "dialtone-autoscreen-windows-amd64.exe"
-$base = if ($Version) { "https://github.com/$repo/releases/download/$Version" } else { "https://github.com/$repo/releases/latest/download" }
+$base = if ($Version) { "$releaseBase/download/$Version" } else { "$releaseBase/latest/download" }
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("dialtone-autoscreen-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
     $bin = Join-Path $tmp $asset
     $sumFile = Join-Path $tmp "$asset.sha256"
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $bin
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset.sha256" -OutFile $sumFile
+    $headers = @{ "User-Agent" = "dialtone-installer/1.0" }
+    Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri "$base/$asset" -OutFile $bin
+    Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri "$base/$asset.sha256" -OutFile $sumFile
     $expected = ((Get-Content $sumFile -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
     $actual = (Get-FileHash -Algorithm SHA256 $bin).Hash.ToLowerInvariant()
     if ($expected -ne $actual) { throw "SHA-256 mismatch: expected $expected got $actual" }
