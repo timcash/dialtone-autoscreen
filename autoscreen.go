@@ -14,7 +14,7 @@ import (
 
 func isAutoscreenAction(cmd string) bool {
 	switch cmd {
-	case "ensure", "open", "goto", "reload", "shot", "view", "tabs", "window", "fullscreen", "front", "eval", "click", "type", "key", "displays", "windows", "ios", "xcode":
+	case "ensure", "open", "goto", "reload", "shot", "view", "tabs", "window", "fullscreen", "front", "eval", "click", "type", "key", "displays", "windows", "ios", "xcode", "macos", "mac":
 		return true
 	default:
 		return false
@@ -70,6 +70,8 @@ func runAutoscreenAction(action string, args []string, stdout, stderr io.Writer)
 		return cmdIOS(rest, stdout, stderr)
 	case "xcode":
 		return cmdXcode(rest, stdout, stderr)
+	case "macos", "mac":
+		return cmdMacOS(rest, stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "dialtone %s: unknown monitor action %q\n", pluginName, action)
 		return 2

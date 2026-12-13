@@ -14,7 +14,7 @@ import (
 
 const (
 	pluginName    = "autoscreen"
-	pluginVersion = "0.2.0"
+	pluginVersion = "0.3.0"
 	pluginRuntime = "go"
 )
 
@@ -65,6 +65,20 @@ Monitor control commands (pass --node build-1 from a remote laptop to control bu
   windows [--node PEER] [--pid PID]
                            List visible Windows desktop windows via Win32 EnumWindows
 
+macOS desktop diagnostics & remediation (pass --node rosie from any peer over metal):
+  macos popups [--node PEER] [--json]
+                           Diagnose active dialogs, broken keychains, Chrome remote-debug callers, and LaunchAgents
+  macos dialogs [--node PEER] [--json]
+                           List visible macOS modal dialogs/sheets (SecurityAgent, Chrome, CoreServicesUIAgent)
+  macos dismiss --app <APP> [--button Cancel] [--node PEER] [--json]
+                           Dismiss a visible modal dialog on macOS
+  macos keychain <status|repair> [--dry-run] [--node PEER] [--json]
+                           Inspect or repair broken macOS user keychains (e.g. deleted temp sign keychain)
+  macos chrome-debug <status|disable> [--restart-chrome] [--node PEER] [--json]
+                           Inspect Chrome remote-debugging callers or disable remote debugging in Local State
+  macos shot [--out FILE.png] [--node PEER]
+                           Capture full macOS desktop screenshot and transfer back over Dialtone blob
+
 iOS & Xcode control commands (pass --node rosie from any Linux/Windows/macOS peer):
   ios devices [--node PEER]
                            List connected physical iPhones (devicectl) and iOS Simulators (simctl)
@@ -86,6 +100,8 @@ iOS & Xcode control commands (pass --node rosie from any Linux/Windows/macOS pee
                            Control Xcode builds, XCTests, archives, and TestFlight releases over metal
 
 Plugin commands:
+  logs [--host H] [--plugin P] [--user U] [--level L] [--kind K] [--sort S] [--q TEXT] [--json]
+                           Lazy-query structured install/error/event logs from dialtone.earth
   status [--json]          Print plugin identity and runtime state
   test [--json] [--offline] [--runs N] [--api <url>]
                            Run Mode B hermetic self-test (dialtone.plugin.test.v1)
@@ -116,6 +132,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "version", "--version", "-V":
 		_, _ = fmt.Fprintf(stdout, "dialtone %s %s\n", pluginName, pluginVersion)
 		return 0
+	case "logs":
+		return runLogsCmd(args[1:], stdout, stderr)
 	case "auth":
 		return runAuth(args[1:], stdout, stderr)
 	case "doctor":

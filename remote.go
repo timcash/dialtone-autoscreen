@@ -86,10 +86,10 @@ func runOnRemoteNode(node, subcmd string, subArgs []string, stdout, stderr io.Wr
 		return 1
 	}
 
-	// macOS/Unix targets: iOS & Xcode commands always run via bash on macOS peers (e.g. rosie).
-	if subcmd == "ios" || subcmd == "xcode" {
-		if subcmd == "ios" && len(subArgs) > 0 && (subArgs[0] == "shot" || subArgs[0] == "screenshot") {
-			return runRemoteUnixIOSShot(dtBin, node, subArgs[1:], stdout, stderr)
+	// macOS/Unix targets: iOS, Xcode, and macOS desktop commands always run via bash on macOS peers (e.g. rosie).
+	if subcmd == "ios" || subcmd == "xcode" || subcmd == "macos" || subcmd == "mac" {
+		if (subcmd == "ios" || subcmd == "macos" || subcmd == "mac") && len(subArgs) > 0 && (subArgs[0] == "shot" || subArgs[0] == "screenshot") {
+			return runRemoteUnixSubShot(dtBin, node, subcmd, subArgs[1:], stdout, stderr)
 		}
 		return runOnRemoteUnixNode(dtBin, node, subcmd, subArgs, stdout, stderr)
 	}
@@ -144,7 +144,7 @@ func runOnRemoteUnixNode(dtBin, node, subcmd string, subArgs []string, stdout, s
 	return 0
 }
 
-func runRemoteUnixIOSShot(dtBin, node string, subArgs []string, stdout, stderr io.Writer) int {
+func runRemoteUnixSubShot(dtBin, node, subcmd string, subArgs []string, stdout, stderr io.Writer) int {
 	localOut := ""
 	forward := make([]string, 0, len(subArgs))
 	for i := 0; i < len(subArgs); i++ {
@@ -161,11 +161,11 @@ func runRemoteUnixIOSShot(dtBin, node string, subArgs []string, stdout, stderr i
 		forward = append(forward, a)
 	}
 	if localOut == "" {
-		localOut = "ios-shot.png"
+		localOut = subcmd + "-shot.png"
 	}
 
-	remoteTmp := fmt.Sprintf("/tmp/autoscreen-ios-shot-%d.png", time.Now().UnixNano())
-	parts := []string{"dialtone", "autoscreen", "ios", "shot", "--out", shellQuoteBash(remoteTmp)}
+	remoteTmp := fmt.Sprintf("/tmp/autoscreen-%s-shot-%d.png", subcmd, time.Now().UnixNano())
+	parts := []string{"dialtone", "autoscreen", shellQuoteBash(subcmd), "shot", "--out", shellQuoteBash(remoteTmp)}
 	for _, a := range forward {
 		parts = append(parts, shellQuoteBash(a))
 	}
@@ -181,7 +181,7 @@ func runRemoteUnixIOSShot(dtBin, node string, subArgs []string, stdout, stderr i
 	cmd.Stdout = &rawOut
 	cmd.Stderr = &rawErr
 	if err := cmd.Run(); err != nil {
-		_, _ = fmt.Fprintf(stderr, "remote ios shot on %s failed: %v\n%s%s", node, err, rawOut.String(), rawErr.String())
+		_, _ = fmt.Fprintf(stderr, "remote %s shot on %s failed: %v\n%s%s", subcmd, node, err, rawOut.String(), rawErr.String())
 		return 1
 	}
 
