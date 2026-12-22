@@ -127,7 +127,7 @@ $forceRestart = %s
 
 if ($legacyProfile -ne '') {
   Get-CimInstance Win32_Process | Where-Object {
-    $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($legacyProfile.ToLowerInvariant())
+    $_.Name -match '^(chrome|msedge)\.exe$' -and $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($legacyProfile.ToLowerInvariant())
   } | ForEach-Object {
     Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
   }
@@ -135,7 +135,7 @@ if ($legacyProfile -ne '') {
 
 $profLower = $profileDir.ToLowerInvariant()
 $existing = @(Get-CimInstance Win32_Process | Where-Object {
-  $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($profLower)
+  $_.Name -match '^(chrome|msedge)\.exe$' -and $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($profLower)
 })
 
 $alivePid = 0
@@ -173,7 +173,7 @@ if ($forceRestart -or $alivePid -eq 0) {
   while ((Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 400
     $wins = @(Get-CimInstance Win32_Process | Where-Object {
-      $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($profLower)
+      $_.Name -match '^(chrome|msedge)\.exe$' -and $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($profLower)
     })
     $positioned = $false
     foreach ($w in $wins) {
@@ -292,7 +292,7 @@ func installKioskDaemonLocal(spec *KioskSpec) (map[string]any, error) {
 func inspectKioskStatusLocal(spec *KioskSpec, monitors []MonitorInfo) map[string]any {
 	ps := fmt.Sprintf(`
 $profLower = %s.ToLowerInvariant()
-$procs = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($profLower) })
+$procs = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(chrome|msedge)\.exe$' -and $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($profLower) })
 $running = $procs.Count -gt 0
 $pids = @($procs | ForEach-Object { [int]$_.ProcessId })
 $taskState = 'not_installed'
@@ -371,7 +371,7 @@ func stopKioskLocal(spec *KioskSpec, uninstall bool) (map[string]any, error) {
 $profLower = %s.ToLowerInvariant()
 $stopped = 0
 Get-CimInstance Win32_Process | Where-Object {
-  $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($profLower)
+  $_.Name -match '^(chrome|msedge)\.exe$' -and $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($profLower)
 } | ForEach-Object {
   Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
   $stopped++
