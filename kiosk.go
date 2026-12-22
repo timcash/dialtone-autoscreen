@@ -107,6 +107,47 @@ func sanitizeKioskName(raw string) string {
 	return out
 }
 
+// extractJSONPayload extracts the JSON array or object line from command stdout,
+// ignoring Windows PowerShell CLIXML progress blocks or extraneous lines.
+func extractJSONPayload(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if json.Valid([]byte(trimmed)) {
+		return trimmed
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		l := strings.TrimSpace(line)
+		if l == "" {
+			continue
+		}
+		if (strings.HasPrefix(l, "{") || strings.HasPrefix(l, "[")) && json.Valid([]byte(l)) {
+			return l
+		}
+	}
+	startObj := strings.IndexByte(trimmed, '{')
+	startArr := strings.IndexByte(trimmed, '[')
+	start := -1
+	endChar := byte('}')
+	if startArr >= 0 && (startObj < 0 || startArr < startObj) {
+		start = startArr
+		endChar = ']'
+	} else if startObj >= 0 {
+		start = startObj
+		endChar = '}'
+	}
+	if start >= 0 {
+		if end := strings.LastIndexByte(trimmed, endChar); end > start {
+			cand := strings.TrimSpace(trimmed[start : end+1])
+			if json.Valid([]byte(cand)) {
+				return cand
+			}
+		}
+	}
+	return trimmed
+}
+
 func parseWatchIntervalSec(raw string) (int, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {

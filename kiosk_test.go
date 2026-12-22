@@ -136,3 +136,13 @@ func TestKioskSpecRoundTripAndHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractJSONPayloadWithPowerShellCLIXML(t *testing.T) {
+	raw := "#< CLIXML\r\n" +
+		`[{"device_name":"\\\\.\\DISPLAY1","primary":false,"x":-6144,"y":0,"width":2048,"height":1280},{"device_name":"\\\\.\\DISPLAY3","primary":false,"x":-4096,"y":0,"width":2048,"height":1280}]` + "\r\n" +
+		`<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress"><AV>Preparing modules for first use.</AV></Obj></Objs>`
+	got := extractJSONPayload(raw)
+	if !strings.HasPrefix(got, "[") || !strings.Contains(got, "DISPLAY3") || strings.Contains(got, "CLIXML") {
+		t.Fatalf("extractJSONPayload failed: %q", got)
+	}
+}

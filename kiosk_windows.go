@@ -32,18 +32,24 @@ func findWindowsKioskBrowser() (string, error) {
 }
 
 func runPSJSON(script string, out any) (string, error) {
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePSUTF16LE(script))
-	raw, err := cmd.CombinedOutput()
-	txt := strings.TrimSpace(string(raw))
+	fullScript := "$ProgressPreference = 'SilentlyContinue'\n" + script
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePSUTF16LE(fullScript))
+	var stdoutBuf, stderrBuf strings.Builder
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+	err := cmd.Run()
+	txt := strings.TrimSpace(stdoutBuf.String())
+	errTxt := strings.TrimSpace(stderrBuf.String())
 	if err != nil {
-		return txt, fmt.Errorf("powershell failed: %w (%s)", err, txt)
+		return txt, fmt.Errorf("powershell failed: %w (stdout=%s stderr=%s)", err, txt, errTxt)
 	}
-	if out != nil && txt != "" {
-		if err := json.Unmarshal([]byte(txt), out); err != nil {
+	payload := extractJSONPayload(txt)
+	if out != nil && payload != "" {
+		if err := json.Unmarshal([]byte(payload), out); err != nil {
 			return txt, fmt.Errorf("decode powershell json: %w (raw=%s)", err, txt)
 		}
 	}
-	return txt, nil
+	return payload, nil
 }
 
 func enumeratePhysicalMonitors() ([]MonitorInfo, error) {
