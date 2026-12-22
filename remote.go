@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var blobTicketRe = regexp.MustCompile(`iroh-blobs://ticket/[^\s"']+|blob[a-z0-9]{20,}`)
+var blobTicketRe = regexp.MustCompile("iroh-blobs://" + `ticket/[^\s"']+|blob[a-z0-9]{20,}`)
 
 func managedDialtoneBin() (string, error) {
 	if env := strings.TrimSpace(os.Getenv("DIALTONE_BIN")); env != "" {
@@ -61,6 +61,46 @@ func extractNodeFlag(args []string) (string, []string) {
 	return node, rest
 }
 
+// extractAdminFlags extracts --admin and --reason <text> for dialtone exec forwarding.
+func extractAdminFlags(args []string) (bool, string, []string) {
+	admin := false
+	reason := ""
+	rest := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--admin" {
+			admin = true
+			continue
+		}
+		if a == "--reason" && i+1 < len(args) {
+			reason = strings.TrimSpace(args[i+1])
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--reason=") {
+			reason = strings.TrimSpace(strings.TrimPrefix(a, "--reason="))
+			continue
+		}
+		rest = append(rest, a)
+	}
+	return admin, reason, rest
+}
+
+func buildDialtoneExecArgs(node, shell string, admin bool, reason string, timeout string, line string) []string {
+	out := []string{"exec", "--node", node, "--shell", shell}
+	if admin {
+		out = append(out, "--admin")
+		if reason != "" {
+			out = append(out, "--reason", reason)
+		}
+	}
+	if timeout != "" {
+		out = append(out, "--timeout", timeout)
+	}
+	out = append(out, "--", line)
+	return out
+}
+
 // shellQuoteRemote quotes a single argument for remote execution via dialtone exec.
 func shellQuoteRemote(s string) string {
 	if s == "" {
@@ -85,31 +125,35 @@ func runOnRemoteNode(node, subcmd string, subArgs []string, stdout, stderr io.Wr
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
+	admin, reason, cleanArgs := extractAdminFlags(subArgs)
 
 	// macOS/Unix targets: iOS, Xcode, and macOS desktop commands always run via bash on macOS peers (e.g. rosie).
 	if subcmd == "ios" || subcmd == "xcode" || subcmd == "macos" || subcmd == "mac" {
-		if (subcmd == "ios" || subcmd == "macos" || subcmd == "mac") && len(subArgs) > 0 && (subArgs[0] == "shot" || subArgs[0] == "screenshot") {
-			return runRemoteUnixSubShot(dtBin, node, subcmd, subArgs[1:], stdout, stderr)
+		if (subcmd == "ios" || subcmd == "macos" || subcmd == "mac") && len(cleanArgs) > 0 && (cleanArgs[0] == "shot" || cleanArgs[0] == "screenshot") {
+			return runRemoteUnixSubShot(dtBin, node, admin, reason, subcmd, cleanArgs[1:], stdout, stderr)
 		}
-		return runOnRemoteUnixNode(dtBin, node, subcmd, subArgs, stdout, stderr)
+		return runOnRemoteUnixNode(dtBin, node, admin, reason, subcmd, cleanArgs, stdout, stderr)
 	}
 
 	// Special path for `shot`: capture to a temp file on the remote peer, share as
 	// a Dialtone blob, and pull cleanly to the local --out file over metal QUIC.
 	if subcmd == "shot" {
-		return runRemoteShot(dtBin, node, subArgs, stdout, stderr)
+		return runRemoteShot(dtBin, node, admin, reason, cleanArgs, stdout, stderr)
+	}
+	if subcmd == "kiosk" && len(cleanArgs) > 0 && (cleanArgs[0] == "shot" || cleanArgs[0] == "screenshot") {
+		return runRemoteKioskShot(dtBin, node, admin, reason, cleanArgs[1:], stdout, stderr)
 	}
 
 	// Invoke the installed `dialtone autoscreen` plugin binary on the peer.
-	// Using powershell/auto command string compatible with Windows (build-1) and Unix peers.
-	remoteParts := make([]string, 0, len(subArgs)+3)
+	// Using powershell/auto command string compatible with Windows (build-1, legion-metal) and Unix peers.
+	remoteParts := make([]string, 0, len(cleanArgs)+3)
 	remoteParts = append(remoteParts, "& $dt", "autoscreen", subcmd)
-	for _, a := range subArgs {
+	for _, a := range cleanArgs {
 		remoteParts = append(remoteParts, shellQuoteRemote(a))
 	}
 	psLine := `$dt = Join-Path $HOME '.dialtone\bin\dialtone.exe'; if (-not (Test-Path $dt)) { $dt = 'dialtone' }; ` + strings.Join(remoteParts, " ")
 
-	cmd := exec.Command(dtBin, "exec", "--node", node, "--shell", "powershell", "--", psLine)
+	cmd := exec.Command(dtBin, buildDialtoneExecArgs(node, "powershell", admin, reason, "", psLine)...)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
@@ -123,14 +167,14 @@ func runOnRemoteNode(node, subcmd string, subArgs []string, stdout, stderr io.Wr
 	return 0
 }
 
-func runOnRemoteUnixNode(dtBin, node, subcmd string, subArgs []string, stdout, stderr io.Writer) int {
+func runOnRemoteUnixNode(dtBin, node string, admin bool, reason, subcmd string, subArgs []string, stdout, stderr io.Writer) int {
 	parts := make([]string, 0, len(subArgs)+3)
 	parts = append(parts, `dialtone`, "autoscreen", shellQuoteBash(subcmd))
 	for _, a := range subArgs {
 		parts = append(parts, shellQuoteBash(a))
 	}
 	bashLine := `export PATH="$HOME/.dialtone/bin:$PATH"; ` + strings.Join(parts, " ")
-	cmd := exec.Command(dtBin, "exec", "--node", node, "--shell", "bash", "--timeout", "240s", "--", bashLine)
+	cmd := exec.Command(dtBin, buildDialtoneExecArgs(node, "bash", admin, reason, "240s", bashLine)...)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
@@ -144,7 +188,7 @@ func runOnRemoteUnixNode(dtBin, node, subcmd string, subArgs []string, stdout, s
 	return 0
 }
 
-func runRemoteUnixSubShot(dtBin, node, subcmd string, subArgs []string, stdout, stderr io.Writer) int {
+func runRemoteUnixSubShot(dtBin, node string, admin bool, reason, subcmd string, subArgs []string, stdout, stderr io.Writer) int {
 	localOut := ""
 	forward := make([]string, 0, len(subArgs))
 	for i := 0; i < len(subArgs); i++ {
@@ -177,7 +221,7 @@ func runRemoteUnixSubShot(dtBin, node, subcmd string, subArgs []string, stdout, 
 	)
 
 	var rawOut, rawErr bytes.Buffer
-	cmd := exec.Command(dtBin, "exec", "--node", node, "--shell", "bash", "--timeout", "90s", "--", bashLine)
+	cmd := exec.Command(dtBin, buildDialtoneExecArgs(node, "bash", admin, reason, "90s", bashLine)...)
 	cmd.Stdout = &rawOut
 	cmd.Stderr = &rawErr
 	if err := cmd.Run(); err != nil {
@@ -266,7 +310,15 @@ func pullRemoteShotBlob(dtBin, node, localOut, body string, stdout, stderr io.Wr
 	return 0
 }
 
-func runRemoteShot(dtBin, node string, subArgs []string, stdout, stderr io.Writer) int {
+func runRemoteShot(dtBin, node string, admin bool, reason string, subArgs []string, stdout, stderr io.Writer) int {
+	return runRemoteWindowsBlobShot(dtBin, node, admin, reason, []string{"shot"}, "autoscreen-shot.png", subArgs, stdout, stderr)
+}
+
+func runRemoteKioskShot(dtBin, node string, admin bool, reason string, subArgs []string, stdout, stderr io.Writer) int {
+	return runRemoteWindowsBlobShot(dtBin, node, admin, reason, []string{"kiosk", "shot"}, "autoscreen-kiosk-shot.png", subArgs, stdout, stderr)
+}
+
+func runRemoteWindowsBlobShot(dtBin, node string, admin bool, reason string, remoteCmd []string, defaultOut string, subArgs []string, stdout, stderr io.Writer) int {
 	localOut := ""
 	forward := make([]string, 0, len(subArgs)+2)
 	for i := 0; i < len(subArgs); i++ {
@@ -286,12 +338,14 @@ func runRemoteShot(dtBin, node string, subArgs []string, stdout, stderr io.Write
 		forward = append(forward, a)
 	}
 	if localOut == "" {
-		localOut = "autoscreen-shot.png"
+		localOut = defaultOut
 	}
 
 	remoteTmpName := fmt.Sprintf("autoscreen-shot-%d.png", time.Now().UnixNano())
-	remoteParts := make([]string, 0, len(forward)+6)
-	remoteParts = append(remoteParts, "& $dt", "autoscreen", "shot", "--out", "$tmp")
+	remoteParts := make([]string, 0, len(remoteCmd)+len(forward)+4)
+	remoteParts = append(remoteParts, "& $dt", "autoscreen")
+	remoteParts = append(remoteParts, remoteCmd...)
+	remoteParts = append(remoteParts, "--out", "$tmp")
 	for _, a := range forward {
 		remoteParts = append(remoteParts, shellQuoteRemote(a))
 	}
@@ -306,11 +360,11 @@ func runRemoteShot(dtBin, node string, subArgs []string, stdout, stderr io.Write
 	)
 
 	var rawOut, rawErr bytes.Buffer
-	cmd := exec.Command(dtBin, "exec", "--node", node, "--shell", "powershell", "--", psLine)
+	cmd := exec.Command(dtBin, buildDialtoneExecArgs(node, "powershell", admin, reason, "90s", psLine)...)
 	cmd.Stdout = &rawOut
 	cmd.Stderr = &rawErr
 	if err := cmd.Run(); err != nil {
-		_, _ = fmt.Fprintf(stderr, "remote shot on %s failed: %v\n%s%s", node, err, rawOut.String(), rawErr.String())
+		_, _ = fmt.Fprintf(stderr, "remote %s on %s failed: %v\n%s%s", strings.Join(remoteCmd, " "), node, err, rawOut.String(), rawErr.String())
 		return 1
 	}
 

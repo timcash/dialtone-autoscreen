@@ -59,8 +59,8 @@ func TestDisableChromeRemoteDebuggingPreservesOtherKeys(t *testing.T) {
 
 func TestClassifyChromeDebugCaller(t *testing.T) {
 	cases := map[string]string{
-		"/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl --require-browser-access": "chatgpt-codex-browser-access",
-		"/Users/tim.c/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService": "codex-computer-use",
+		"/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl --require-browser-access":               "chatgpt-codex-browser-access",
+		"/Users/tim.c/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService":               "codex-computer-use",
 		"/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper": "antigravity-helper",
 		"./bin/assembler dev --no-browser": "assembler-chrome",
 		"/usr/bin/ssh-agent":               "",

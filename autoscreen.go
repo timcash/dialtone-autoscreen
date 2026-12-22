@@ -14,7 +14,7 @@ import (
 
 func isAutoscreenAction(cmd string) bool {
 	switch cmd {
-	case "ensure", "open", "goto", "reload", "shot", "view", "tabs", "window", "fullscreen", "front", "eval", "click", "type", "key", "displays", "windows", "ios", "xcode", "macos", "mac":
+	case "monitors", "kiosk", "ensure", "open", "goto", "reload", "shot", "view", "tabs", "window", "fullscreen", "front", "eval", "click", "type", "key", "displays", "windows", "ios", "xcode", "macos", "mac":
 		return true
 	default:
 		return false
@@ -38,6 +38,10 @@ func runAutoscreenAction(action string, args []string, stdout, stderr io.Writer)
 	}
 
 	switch action {
+	case "monitors":
+		return cmdMonitors(rest, stdout, stderr)
+	case "kiosk":
+		return cmdKiosk(rest, stdout, stderr)
 	case "ensure":
 		return cmdEnsure(rest, stdout, stderr)
 	case "open", "goto":

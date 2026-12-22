@@ -14,7 +14,7 @@ import (
 
 const (
 	pluginName    = "autoscreen"
-	pluginVersion = "0.3.0"
+	pluginVersion = "0.4.0"
 	pluginRuntime = "go"
 )
 
@@ -27,13 +27,28 @@ var (
 	}
 	verifierFiles = []string{
 		"cli_test.go",
+		"kiosk_test.go",
 		"selftest.go",
 	}
 )
 
 const usageText = `usage: dialtone autoscreen <command> [flags]
 
-Monitor control commands (pass --node build-1 from a remote laptop to control build-1's monitor):
+Monitor control commands (pass --node build-1 or --node legion-metal [--admin] from any peer):
+  monitors [--node PEER] [--admin] [--json]
+                           List all physical displays sorted left-to-right (Index 1 = leftmost)
+  kiosk install --name NAME --url URL --monitor N [--interval 10m] [--close-profile SUBSTR] [--node PEER] [--admin]
+                           Pin fullscreen kiosk URL to monitor N (left-to-right), auto-start on restart + repeating watchdog daemon
+  kiosk ensure --name NAME [--url URL] [--monitor N] [--force-restart] [--node PEER] [--admin]
+                           Ensure kiosk browser is alive and fullscreen on monitor N (relaunch/reposition if needed)
+  kiosk watch --name NAME [--interval 10m] [--once]
+                           Run foreground/daemon kiosk watchdog loop checking every --interval
+  kiosk status [--name NAME] [--node PEER] [--admin]
+                           Inspect kiosk specs, live PIDs, monitor bounds, scheduled watchdog, and URL HTTP status
+  kiosk shot [--name NAME] [--monitor N] [--out FILE.png] [--node PEER] [--admin]
+                           Capture PNG screenshot of monitor N (transfers over Dialtone blob with --node)
+  kiosk stop|uninstall --name NAME [--node PEER] [--admin]
+                           Stop kiosk browser (and uninstall auto-start/watchdog daemon on uninstall)
   ensure [--node PEER] [--url URL] [--port 9222] [--fullscreen]
                            Ensure Chrome DevTools is running on the physical monitor (Session 1)
   open <url> [--node PEER] [--match SUBSTR] [--fullscreen] [--hard] [--port 9222]

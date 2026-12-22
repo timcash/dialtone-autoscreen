@@ -77,6 +77,7 @@ app.run()
 `
 
 func cmdView(node string, args []string, stdout, stderr io.Writer) int {
+	admin, reason, cleanArgs := extractAdminFlags(args)
 	fs := flag.NewFlagSet("view", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	outPath := fs.String("out", "", "local PNG destination path")
@@ -85,7 +86,7 @@ func cmdView(node string, args []string, stdout, stderr io.Writer) int {
 	fullPage := fs.Bool("full-page", false, "capture full page")
 	port := fs.Int("port", 9222, "Chrome DevTools port")
 	noShow := fs.Bool("no-show", false, "capture only; do not open viewer window")
-	reordered := reorderFlags(args, map[string]bool{"full-page": true, "no-show": true, "fullscreen": true})
+	reordered := reorderFlags(cleanArgs, map[string]bool{"full-page": true, "no-show": true, "fullscreen": true})
 	// Tolerate --fullscreen even though fullscreen is the default for view.
 	filtered := make([]string, 0, len(reordered))
 	for _, a := range reordered {
@@ -125,7 +126,7 @@ func cmdView(node string, args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintln(stderr, err)
 				return 1
 			}
-			rc = runRemoteShot(dtBin, node, shotArgs, &shotBuf, stderr)
+			rc = runRemoteShot(dtBin, node, admin, reason, shotArgs, &shotBuf, stderr)
 		} else {
 			rc = cmdShot(shotArgs, &shotBuf, stderr)
 		}
