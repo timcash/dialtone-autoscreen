@@ -14,7 +14,7 @@ import (
 
 const (
 	pluginName    = "autoscreen"
-	pluginVersion = "0.4.0"
+	pluginVersion = "0.4.1"
 	pluginRuntime = "go"
 )
 

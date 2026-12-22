@@ -176,13 +176,15 @@ if ($forceRestart -or $alivePid -eq 0) {
         $alivePid = $gp.Id
         [KioskWin]::MoveWindow($gp.MainWindowHandle, $monX, $monY, $monW, $monH, $true) | Out-Null
         [KioskWin]::SetForegroundWindow($gp.MainWindowHandle) | Out-Null
+        Start-Sleep -Milliseconds 1500
+        [KioskWin]::MoveWindow($gp.MainWindowHandle, $monX, $monY, $monW, $monH, $true) | Out-Null
         $positioned = $true
         break
       }
     }
     if ($positioned) { break }
   }
-  Start-Sleep -Seconds 3
+  Start-Sleep -Seconds 2
 }
 
 [pscustomobject]@{
@@ -244,7 +246,6 @@ func buildWindowsKioskInstallPS(spec *KioskSpec, dtExe, cmdWrapper, user string)
 		fmt.Sprintf("$trigBoot = New-ScheduledTaskTrigger -AtLogOn -User %s", psQuote(user)),
 		"$trigBoot.Delay = 'PT20S'",
 		fmt.Sprintf("$trigWatch = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes %d)", intervalMin),
-		"$trigWatch.Repetition.Duration = ''",
 		fmt.Sprintf("$principal = New-ScheduledTaskPrincipal -UserId %s -LogonType Interactive", psQuote(user)),
 		"$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5)",
 		fmt.Sprintf("Register-ScheduledTask -TaskName %s -Action $action -Trigger @($trigBoot, $trigWatch) -Principal $principal -Settings $settings -Description %s -Force | Out-Null",
