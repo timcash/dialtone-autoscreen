@@ -25,6 +25,9 @@ type pluginEventLogRecord struct {
 	Component string `json:"component"`
 	User      string `json:"user"`
 	Code      string `json:"code,omitempty"`
+	File      string `json:"file,omitempty"`
+	Func      string `json:"func,omitempty"`
+	Line      int    `json:"line,omitempty"`
 	Message   string `json:"message"`
 	Detail    string `json:"detail,omitempty"`
 }
@@ -63,14 +66,15 @@ func emitPluginEvent(level, kind, code, message, detail string) {
 	if os.Getenv("DIALTONE_DISABLE_EVENT_LOGS") == "1" {
 		return
 	}
-	msg := strings.TrimSpace(message)
-	if msg == "" {
+	msg := SanitizeMessage(message)
+	if msg == "-" {
 		return
 	}
+	file, fnName, line := CallerLocation(2)
 	rec := pluginEventLogRecord{
-		TS:        time.Now().UTC().Format(time.RFC3339),
+		TS:        time.Now().Format(TimestampLayout),
 		Channel:   pluginChannelName(),
-		Level:     level,
+		Level:     ParseLevel(level).String(),
 		Kind:      kind,
 		Host:      pluginHostName(),
 		Plugin:    pluginName,
@@ -78,8 +82,11 @@ func emitPluginEvent(level, kind, code, message, detail string) {
 		Component: pluginName,
 		User:      pluginUserName(),
 		Code:      code,
+		File:      file,
+		Func:      fnName,
+		Line:      line,
 		Message:   msg,
-		Detail:    strings.TrimSpace(detail),
+		Detail:    SanitizeMessage(detail),
 	}
 	raw, err := json.Marshal(rec)
 	if err != nil {
