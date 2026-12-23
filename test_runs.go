@@ -13,7 +13,13 @@ import (
 	"time"
 )
 
+var (
+	writeRecordFile        = os.WriteFile
+	testOutputScanMaxBytes = 1024 * 1024
+)
+
 type goTestEvent struct {
+	Time    string  `json:"Time"`
 	Action  string  `json:"Action"`
 	Package string  `json:"Package"`
 	Test    string  `json:"Test"`
@@ -49,6 +55,7 @@ func runRepoTests(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
+
 	listOnly := false
 	filter := ""
 	for i := 0; i < len(args); i++ {
@@ -59,6 +66,7 @@ func runRepoTests(args []string, stdout, stderr io.Writer) int {
 			listOnly = true
 		case "--filter":
 			if i+1 >= len(args) {
+				_, _ = fmt.Fprintln(stderr, "--filter requires a regexp pattern")
 				return 2
 			}
 			i++
@@ -68,15 +76,17 @@ func runRepoTests(args []string, stdout, stderr io.Writer) int {
 				filter = strings.TrimPrefix(args[i], "--filter=")
 				continue
 			}
+			_, _ = fmt.Fprintf(stderr, "unknown repo test flag %q\n", args[i])
 			return 2
 		}
 	}
+
 	if listOnly {
-		pat := "."
+		pattern := "."
 		if filter != "" {
-			pat = filter
+			pattern = filter
 		}
-		cmd := exec.Command("go", "test", "-list", pat, "./...")
+		cmd := exec.Command("go", "test", "-list", pattern, "./...")
 		cmd.Dir = root
 		cmd.Stdout = stdout
 		cmd.Stderr = stderr
@@ -85,15 +95,21 @@ func runRepoTests(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+
 	goArgs := []string{"test", "-json", "-count=1"}
 	if filter != "" {
 		goArgs = append(goArgs, "-run", filter)
 	}
 	goArgs = append(goArgs, "./...")
+
 	started := time.Now().UTC()
 	runID := started.Format("20060102-150405.000")
 	logsDir := filepath.Join(root, "logs")
-	_ = os.MkdirAll(logsDir, 0o755)
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		_, _ = fmt.Fprintf(stderr, "mkdir logs: %v\n", err)
+		return 1
+	}
+
 	cmd := exec.Command("go", goArgs...)
 	cmd.Dir = root
 	var rawOut bytes.Buffer
@@ -103,13 +119,25 @@ func runRepoTests(args []string, stdout, stderr io.Writer) int {
 	finished := time.Now().UTC()
 
 	var logBuf bytes.Buffer
-	var cases []recordedTestCase
+	cases := make([]recordedTestCase, 0)
 	passCount, failCount, skipCount := 0, 0, 0
+
 	scanner := bufio.NewScanner(&rawOut)
+	maxToken := testOutputScanMaxBytes
+	if maxToken <= 0 {
+		maxToken = 1024 * 1024
+	}
+	initBuf := 4096
+	if maxToken < initBuf {
+		initBuf = maxToken
+	}
+	scanner.Buffer(make([]byte, initBuf), maxToken)
+
 	for scanner.Scan() {
+		line := scanner.Bytes()
 		var ev goTestEvent
-		if err := json.Unmarshal(scanner.Bytes(), &ev); err != nil {
-			logBuf.Write(scanner.Bytes())
+		if err := json.Unmarshal(line, &ev); err != nil {
+			logBuf.Write(line)
 			logBuf.WriteByte('\n')
 			continue
 		}
@@ -117,7 +145,12 @@ func runRepoTests(args []string, stdout, stderr io.Writer) int {
 			logBuf.WriteString(ev.Output)
 		}
 		if ev.Test != "" && (ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip") {
-			cases = append(cases, recordedTestCase{Name: ev.Test, Package: ev.Package, Status: ev.Action, ElapsedSec: ev.Elapsed})
+			cases = append(cases, recordedTestCase{
+				Name:       ev.Test,
+				Package:    ev.Package,
+				Status:     ev.Action,
+				ElapsedSec: ev.Elapsed,
+			})
 			switch ev.Action {
 			case "pass":
 				passCount++
@@ -128,9 +161,19 @@ func runRepoTests(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	logFile := runID + ".log"
-	_ = os.WriteFile(filepath.Join(logsDir, logFile), logBuf.Bytes(), 0o644)
-	rec := recordedTestRun{
+	if err := scanner.Err(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "scan go test output: %v\n", err)
+		return 1
+	}
+
+	logFileName := runID + ".log"
+	jsonFileName := runID + ".json"
+	if err := writeRecordFile(filepath.Join(logsDir, logFileName), logBuf.Bytes(), 0o644); err != nil {
+		_, _ = fmt.Fprintf(stderr, "write test log: %v\n", err)
+		return 1
+	}
+
+	record := recordedTestRun{
 		Schema:     "dialtone.test.run.v1",
 		ID:         runID,
 		Plugin:     pluginName,
@@ -141,16 +184,34 @@ func runRepoTests(args []string, stdout, stderr io.Writer) int {
 		Pass:       passCount,
 		Fail:       failCount,
 		Skip:       skipCount,
-		LogFile:    logFile,
+		LogFile:    logFileName,
 		Cases:      cases,
 	}
-	b, _ := json.MarshalIndent(rec, "", "  ")
-	b = append(b, '\n')
-	_ = os.WriteFile(filepath.Join(logsDir, runID+".json"), b, 0o644)
-	_ = os.WriteFile(filepath.Join(logsDir, "state.json"), b, 0o644)
-	_, _ = fmt.Fprintf(stdout, "run=%s pass=%d fail=%d skip=%d duration=%dms\n", runID, passCount, failCount, skipCount, rec.DurationMS)
-	if !rec.OK {
-		_, _ = fmt.Fprintln(stderr, logBuf.String())
+	recBytes, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "marshal test run json: %v\n", err)
+		return 1
+	}
+	recBytes = append(recBytes, '\n')
+	if err := writeRecordFile(filepath.Join(logsDir, jsonFileName), recBytes, 0o644); err != nil {
+		_, _ = fmt.Fprintf(stderr, "write test run json: %v\n", err)
+		return 1
+	}
+	if err := writeRecordFile(filepath.Join(logsDir, "state.json"), recBytes, 0o644); err != nil {
+		_, _ = fmt.Fprintf(stderr, "write test state json: %v\n", err)
+		return 1
+	}
+
+	for _, c := range cases {
+		_, _ = fmt.Fprintf(stdout, "[%s] %s (%.3fs)\n", strings.ToUpper(c.Status), c.Name, c.ElapsedSec)
+	}
+	_, _ = fmt.Fprintf(stdout, "run=%s pass=%d fail=%d skip=%d duration=%dms log=logs/%s\n",
+		runID, passCount, failCount, skipCount, record.DurationMS, logFileName)
+
+	if !record.OK {
+		if logBuf.Len() > 0 {
+			_, _ = fmt.Fprintln(stderr, logBuf.String())
+		}
 		return 1
 	}
 	return 0
