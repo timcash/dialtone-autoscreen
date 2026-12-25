@@ -197,6 +197,12 @@ func TestKioskURLMatchingAndCDPDriftRestore(t *testing.T) {
 	if kioskURLMatches("https://assembler.dialtone.earth/other", "https://assembler.dialtone.earth/loopclimber") {
 		t.Fatalf("different path must not match")
 	}
+	if !isAuthFlowURL("https://amr.tools/login?next=%2Fparts") || !isAuthFlowURL("https://accounts.google.com/o/oauth2/v2/auth") {
+		t.Fatalf("expected login/OAuth URLs to pause URL drift navigation")
+	}
+	if isAuthFlowURL("https://amr.tools/parts") || isAuthFlowURL("https://amr.tools/sim/cnc") {
+		t.Fatalf("app URLs must not be treated as auth flow")
+	}
 
 	// Start real loopback mock CDP server whose tab drifted to http://127.0.0.1:5174/
 	// and verify ensureKioskURLAndFullscreen navigates it back to spec.URL.

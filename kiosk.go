@@ -333,6 +333,28 @@ func kioskURLMatches(currentURL, expectedURL string) bool {
 	return normalizeKioskURL(cur) == normalizeKioskURL(exp)
 }
 
+// isAuthFlowURL returns true when a kiosk tab is on a sign-in or OAuth page
+// so the 30s URL watchdog does not interrupt an interactive login flow.
+func isAuthFlowURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	path := strings.ToLower(u.Path)
+	if host == "accounts.google.com" ||
+		host == "login.microsoftonline.com" ||
+		strings.HasSuffix(host, ".cloudflareaccess.com") ||
+		(host == "github.com" && strings.HasPrefix(path, "/login")) {
+		return true
+	}
+	return strings.HasPrefix(path, "/login") ||
+		strings.HasPrefix(path, "/signin") ||
+		strings.HasPrefix(path, "/sign-in") ||
+		strings.HasPrefix(path, "/auth/") ||
+		strings.HasPrefix(path, "/oauth")
+}
+
 // ensureKioskURLAndFullscreen inspects the kiosk browser's localhost CDP port,
 // navigates back to spec.URL if the tab drifted, and enforces fullscreen state.
 func ensureKioskURLAndFullscreen(spec *KioskSpec) (map[string]any, error) {
@@ -365,6 +387,7 @@ func ensureKioskURLAndFullscreen(spec *KioskSpec) (map[string]any, error) {
 	}
 	spec.LastObservedURL = targetTab.URL
 	matches := kioskURLMatches(targetTab.URL, spec.URL)
+	authFlow := !matches && isAuthFlowURL(targetTab.URL)
 
 	navigated := false
 	restoredFullscreen := false
@@ -373,7 +396,7 @@ func ensureKioskURLAndFullscreen(spec *KioskSpec) (map[string]any, error) {
 		conn, derr := dialCDP(targetTab.WebSocketDebuggerURL, 5*time.Second)
 		if derr == nil {
 			defer conn.Close()
-			if !matches && spec.EnforceURL && strings.TrimSpace(spec.URL) != "" {
+			if !matches && !authFlow && spec.EnforceURL && strings.TrimSpace(spec.URL) != "" {
 				if _, nerr := conn.Call("Page.navigate", map[string]any{"url": spec.URL}, 10*time.Second); nerr == nil {
 					navigated = true
 					spec.LastObservedURL = spec.URL
@@ -402,6 +425,7 @@ func ensureKioskURLAndFullscreen(spec *KioskSpec) (map[string]any, error) {
 		"current_url":         targetTab.URL,
 		"expected_url":        spec.URL,
 		"url_matches":         matches,
+		"auth_flow_paused":    authFlow,
 		"navigated":           navigated,
 		"window_state":        windowState,
 		"restored_fullscreen": restoredFullscreen,
