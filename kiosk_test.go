@@ -174,7 +174,10 @@ func TestFusionWindowSuppressionRules(t *testing.T) {
 	}
 
 	ps := buildWindowsMinimizeAppsPS(patterns)
-	for _, want := range []string{"HWND_NOTOPMOST", "ShowWindowAsync(hWnd, 6)", "Fusion360", "AdskIdentityManager", "chrome", "msedge"} {
+	if strings.Contains(ps, "@(ConvertFrom-Json") {
+		t.Fatalf("minimize PS must not wrap ConvertFrom-Json in @(...) due to PowerShell 5.1 nested-array quirk")
+	}
+	for _, want := range []string{"HWND_NOTOPMOST", "ShowWindowAsync(hWnd, 6)", "@('Fusion360','Autodesk Fusion'", "AdskIdentityManager", "'chrome'", "'msedge'"} {
 		if !strings.Contains(ps, want) {
 			t.Fatalf("minimize PS missing %q", want)
 		}

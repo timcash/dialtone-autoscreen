@@ -672,17 +672,26 @@ func psSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
+func psStringArray(items []string) string {
+	if len(items) == 0 {
+		return "@()"
+	}
+	parts := make([]string, len(items))
+	for i, item := range items {
+		parts[i] = psSingleQuote(item)
+	}
+	return "@(" + strings.Join(parts, ",") + ")"
+}
+
 // buildWindowsMinimizeAppsPS generates the Win32 PowerShell script that strips
 // HWND_TOPMOST and minimizes any visible window matching the suppression patterns,
 // while protecting browsers and system/agent shells.
 func buildWindowsMinimizeAppsPS(patterns []string) string {
-	patsJSON, _ := json.Marshal(patterns)
 	protList := make([]string, 0, len(protectedProcessNames))
 	for k := range protectedProcessNames {
 		protList = append(protList, k)
 	}
 	sort.Strings(protList)
-	protJSON, _ := json.Marshal(protList)
 
 	return fmt.Sprintf(`
 $ErrorActionPreference = 'Stop'
@@ -735,9 +744,9 @@ public class SuppressWin {
 }
 "@
 
-$patterns = @(ConvertFrom-Json %s)
+$patterns = %s
 $protected = @{}
-foreach ($p in @(ConvertFrom-Json %s)) { $protected[$p] = $true }
+foreach ($p in %s) { $protected[$p] = $true }
 $procMap = @{}
 foreach ($gp in (Get-Process -ErrorAction SilentlyContinue)) {
   $procMap[[int]$gp.Id] = $gp.ProcessName
@@ -774,7 +783,7 @@ foreach ($pair in [SuppressWin]::CollectVisible()) {
   }
 }
 ConvertTo-Json -InputObject @($minimized) -Compress
-`, psSingleQuote(string(patsJSON)), psSingleQuote(string(protJSON)))
+`, psStringArray(patterns), psStringArray(protList))
 }
 
 // buildWindowsWallInstallPS registers DialtoneAutoscreenWall to start at logon
@@ -1391,7 +1400,6 @@ func cmdKioskCapture(args []string, stdout, stderr io.Writer) int {
 			Name:            sanitizeKioskName(kioskName),
 			URL:             targetURL,
 			MonitorIndex:    bw.Monitor.Index,
-			MonitorDevice:   bw.Monitor.DeviceName,
 			IntervalSec:     600,
 			AutoStartOnBoot: true,
 			ProfileDir:      autoscreenKioskProfileDir(kioskName),

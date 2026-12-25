@@ -110,7 +110,6 @@ func ensureKioskLocal(spec *KioskSpec, closeLegacyProfile string, forceRestart b
 		return nil, err
 	}
 	spec.MonitorIndex = mon.Index
-	spec.MonitorDevice = mon.DeviceName
 
 	browserPath, err := findWindowsKioskBrowser()
 	if err != nil {
@@ -122,7 +121,6 @@ func ensureKioskLocal(spec *KioskSpec, closeLegacyProfile string, forceRestart b
 	}
 
 	args := buildKioskBrowserArgs(spec, mon)
-	argsJSON, _ := json.Marshal(args)
 	forceStr := "$false"
 	if forceRestart {
 		forceStr = "$true"
@@ -147,7 +145,7 @@ public class KioskWin {
 $profileDir = %s
 $legacyProfile = %s
 $browserExe = %s
-$browserArgs = ConvertFrom-Json %s
+$browserArgs = %s
 $monX = %d; $monY = %d; $monW = %d; $monH = %d
 $forceRestart = %s
 
@@ -183,7 +181,6 @@ if (-not $forceRestart -and $existing.Count -gt 0) {
       if (-not $boundsOk) {
         if ($isMin) { [KioskWin]::ShowWindow($hwnd, 9) | Out-Null }
         [KioskWin]::MoveWindow($hwnd, $monX, $monY, $monW, $monH, $true) | Out-Null
-        [KioskWin]::ShowWindow($hwnd, 3) | Out-Null
         [KioskWin]::SetWindowPos($hwnd, [IntPtr]::Zero, $monX, $monY, $monW, $monH, 0x0010 -bor 0x0040) | Out-Null
         $repositioned = $true
       }
@@ -232,7 +229,7 @@ if ($forceRestart -or $alivePid -eq 0) {
   pid     = $alivePid
   monitor = $monX
 } | ConvertTo-Json -Compress
-`, psQuote(spec.ProfileDir), psQuote(closeLegacyProfile), psQuote(browserPath), psQuote(string(argsJSON)),
+`, psQuote(spec.ProfileDir), psQuote(closeLegacyProfile), psQuote(browserPath), psStringArray(args),
 		mon.X, mon.Y, mon.Width, mon.Height, forceStr)
 
 	var psRes struct {
@@ -293,8 +290,6 @@ func captureOpenBrowsersLocal() ([]CapturedBrowserWindow, []MonitorInfo, error) 
 	}
 	ps := `
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
 Add-Type @"
 using System;
 using System.Collections.Generic;
@@ -351,32 +346,11 @@ foreach ($row in [BrowserEnumWin]::Collect()) {
   $pidVal = [int]$row[1]
   if (-not $nameMap.ContainsKey($pidVal)) { continue }
   $title = [BrowserEnumWin]::ReadTitle([IntPtr]$hwndLong)
-  $url = ''
-  try {
-    $el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwndLong)
-    if ($el) {
-      $cond = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::Edit
-      )
-      $edits = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-      foreach ($ed in $edits) {
-        $nm = [string]$ed.Current.Name
-        if ($nm -match 'Address|search bar|URL') {
-          $vp = $null
-          if ($ed.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
-            $cand = ([string]$vp.Current.Value).Trim()
-            if ($cand -ne '') { $url = $cand; break }
-          }
-        }
-      }
-    }
-  } catch {}
   $items += [pscustomobject]@{
     pid          = $pidVal
     process      = $nameMap[$pidVal]
     title        = $title
-    url          = $url
+    url          = ''
     command_line = $cmdMap[$pidVal]
     left         = [int]$row[2]
     top          = [int]$row[3]
