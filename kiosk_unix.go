@@ -20,6 +20,14 @@ func enumeratePhysicalMonitors() ([]MonitorInfo, error) {
 	return nil, fmt.Errorf("local physical monitor enumeration requires Windows or macOS (host is %s); pass --node legion-metal", runtime.GOOS)
 }
 
+func minimizeSuppressedAppsLocal(_ []string) ([]MinimizedWindowInfo, error) {
+	return []MinimizedWindowInfo{}, nil
+}
+
+func captureOpenBrowsersLocal() ([]CapturedBrowserWindow, []MonitorInfo, error) {
+	return nil, nil, fmt.Errorf("local browser capture requires Windows (host is %s); pass --node legion-metal", runtime.GOOS)
+}
+
 func ensureKioskLocal(spec *KioskSpec, _ string, _ bool) (map[string]any, error) {
 	if runtime.GOOS == "darwin" {
 		chrome := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -87,18 +95,93 @@ func installKioskDaemonLocal(spec *KioskSpec) (map[string]any, error) {
 	return map[string]any{"ok": true, "platform": "linux", "service": svcPath, "timer": tmrPath, "interval_sec": spec.IntervalSec}, nil
 }
 
+func installKioskWallDaemonLocal(cfg *KioskWallConfig) (map[string]any, error) {
+	dtBin, err := managedDialtoneBin()
+	if err != nil {
+		dtBin = "dialtone"
+	}
+	home, _ := os.UserHomeDir()
+	if runtime.GOOS == "darwin" {
+		label := "com.dialtone.autoscreen.wall"
+		plistPath := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>%s</string>
+  <key>ProgramArguments</key><array>
+    <string>%s</string><string>autoscreen</string><string>kiosk</string><string>watch</string><string>--all</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
+`, label, dtBin)
+		_ = os.MkdirAll(filepath.Dir(plistPath), 0o755)
+		if err := os.WriteFile(plistPath, []byte(plist), 0o644); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "platform": "darwin", "plist": plistPath, "interval_sec": cfg.IntervalSec}, nil
+	}
+	unitDir := filepath.Join(home, ".config", "systemd", "user")
+	_ = os.MkdirAll(unitDir, 0o755)
+	svcPath := filepath.Join(unitDir, "dialtone-autoscreen-wall.service")
+	svc := fmt.Sprintf("[Unit]\nDescription=Dialtone Autoscreen Multi-Kiosk Wall Watchdog\n\n[Service]\nType=simple\nRestart=always\nRestartSec=5\nExecStart=%s autoscreen kiosk watch --all\n\n[Install]\nWantedBy=default.target\n", dtBin)
+	if err := os.WriteFile(svcPath, []byte(svc), 0o644); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "platform": "linux", "service": svcPath, "interval_sec": cfg.IntervalSec}, nil
+}
+
+func stopKioskWallDaemonLocal(cfg *KioskWallConfig, uninstall bool) (map[string]any, error) {
+	home, _ := os.UserHomeDir()
+	removed := false
+	if uninstall {
+		if runtime.GOOS == "darwin" {
+			if os.Remove(filepath.Join(home, "Library", "LaunchAgents", "com.dialtone.autoscreen.wall.plist")) == nil {
+				removed = true
+			}
+		} else {
+			if os.Remove(filepath.Join(home, ".config", "systemd", "user", "dialtone-autoscreen-wall.service")) == nil {
+				removed = true
+			}
+		}
+	}
+	taskName := defaultKioskWallTaskName
+	if cfg != nil && cfg.TaskName != "" {
+		taskName = cfg.TaskName
+	}
+	return map[string]any{"ok": true, "task_name": taskName, "removed_daemon": removed}, nil
+}
+
+func inspectKioskWallStatusLocal(cfg *KioskWallConfig) map[string]any {
+	if cfg == nil {
+		cfg = defaultWallConfig()
+	}
+	return map[string]any{
+		"task_name":        cfg.TaskName,
+		"interval_sec":     cfg.IntervalSec,
+		"ensure_every_sec": cfg.EnsureEverySec,
+		"minimize_apps":    cfg.MinimizeApps,
+		"auto_start":       cfg.AutoStartOnBoot,
+		"updated_at":       cfg.UpdatedAt,
+	}
+}
+
 func inspectKioskStatusLocal(spec *KioskSpec, monitors []MonitorInfo) map[string]any {
 	return map[string]any{
-		"name":             spec.Name,
-		"url":              spec.URL,
-		"monitor_index":    spec.MonitorIndex,
-		"monitor_device":   spec.MonitorDevice,
-		"interval_sec":     spec.IntervalSec,
-		"auto_start":       spec.AutoStartOnBoot,
-		"task_name":        spec.TaskName,
-		"monitors_seen":    len(monitors),
-		"last_checked_at":  spec.LastCheckedAt,
-		"last_http_status": spec.LastHTTPStatus,
+		"name":              spec.Name,
+		"url":               spec.URL,
+		"monitor_index":     spec.MonitorIndex,
+		"monitor_device":    spec.MonitorDevice,
+		"interval_sec":      spec.IntervalSec,
+		"debug_port":        spec.DebugPort,
+		"enforce_url":       spec.EnforceURL,
+		"minimize_apps":     spec.MinimizeApps,
+		"auto_start":        spec.AutoStartOnBoot,
+		"task_name":         spec.TaskName,
+		"monitors_seen":     len(monitors),
+		"last_checked_at":   spec.LastCheckedAt,
+		"last_observed_url": spec.LastObservedURL,
+		"last_http_status":  spec.LastHTTPStatus,
 	}
 }
 

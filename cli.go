@@ -14,7 +14,7 @@ import (
 
 const (
 	pluginName    = "autoscreen"
-	pluginVersion = "0.4.3"
+	pluginVersion = "0.4.4"
 	pluginRuntime = "go"
 )
 
@@ -37,18 +37,24 @@ const usageText = `usage: dialtone autoscreen <command> [flags]
 Monitor control commands (pass --node build-1 or --node legion-metal [--admin] from any peer):
   monitors [--node PEER] [--admin] [--json]
                            List all physical displays sorted left-to-right (Index 1 = leftmost)
-  kiosk install --name NAME --url URL --monitor N [--interval 10m] [--close-profile SUBSTR] [--node PEER] [--admin]
+  kiosk install --name NAME --url URL --monitor N [--interval 10m] [--debug-port PORT] [--minimize-apps LIST] [--close-profile SUBSTR] [--node PEER] [--admin]
                            Pin fullscreen kiosk URL to monitor N (left-to-right), auto-start on restart + repeating watchdog daemon
-  kiosk ensure --name NAME [--url URL] [--monitor N] [--force-restart] [--node PEER] [--admin]
-                           Ensure kiosk browser is alive and fullscreen on monitor N (relaunch/reposition if needed)
-  kiosk watch --name NAME [--interval 10m] [--once]
+  kiosk ensure [--name NAME | --all] [--url URL] [--monitor N] [--minimize-apps LIST] [--force-restart] [--node PEER] [--admin]
+                           Ensure kiosk browser(s) are alive, fullscreen on target monitor(s), on target URL, and keep suppressed apps minimized
+  kiosk wall [--install] [--interval 5s] [--ensure-every 30s] [--minimize-apps Fusion360,...] [--once] [--node PEER] [--admin]
+                           Run or install the persistent multi-monitor kiosk wall + Fusion suppressor watchdog daemon (DialtoneAutoscreenWall)
+  kiosk watch [--name NAME | --all] [--interval 10m] [--ensure-every 30s] [--minimize-apps LIST] [--once]
                            Run foreground/daemon kiosk watchdog loop checking every --interval
+  kiosk capture [--install] [--relaunch] [--interval 5s] [--minimize-apps LIST] [--node PEER] [--admin]
+                           Inspect currently open Chrome/Edge windows across monitors (and optionally pin them + install wall watchdog)
+  kiosk minimize [--apps Fusion360,Autodesk Fusion,AdskIdentityManager] [--node PEER] [--admin]
+                           Immediately clear TOPMOST and minimize visible windows for suppressed apps (e.g. Autodesk Fusion)
   kiosk status [--name NAME] [--node PEER] [--admin]
-                           Inspect kiosk specs, live PIDs, monitor bounds, scheduled watchdog, and URL HTTP status
+                           Inspect kiosk specs, live PIDs, CDP URLs, monitor bounds, wall watchdog, and suppressed apps
   kiosk shot [--name NAME] [--monitor N] [--out FILE.png] [--node PEER] [--admin]
                            Capture PNG screenshot of monitor N (transfers over Dialtone blob with --node)
-  kiosk stop|uninstall --name NAME [--node PEER] [--admin]
-                           Stop kiosk browser (and uninstall auto-start/watchdog daemon on uninstall)
+  kiosk stop|uninstall [--name NAME | --all] [--node PEER] [--admin]
+                           Stop kiosk browser(s) (and uninstall auto-start/watchdog/wall daemon on uninstall)
   ensure [--node PEER] [--url URL] [--port 9222] [--fullscreen]
                            Ensure Chrome DevTools is running on the physical monitor (Session 1)
   open <url> [--node PEER] [--match SUBSTR] [--fullscreen] [--hard] [--port 9222]

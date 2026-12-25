@@ -146,3 +146,136 @@ func TestExtractJSONPayloadWithPowerShellCLIXML(t *testing.T) {
 		t.Fatalf("extractJSONPayload failed: %q", got)
 	}
 }
+
+func TestFusionWindowSuppressionRules(t *testing.T) {
+	patterns := DefaultFusionSuppressApps
+	cases := []struct {
+		proc  string
+		title string
+		want  bool
+	}{
+		{"Fusion360.exe", "Autodesk Fusion - Untitled", true},
+		{"AdskIdentityManager.exe", "Autodesk Sign In", true},
+		{"AcCefSubprocess.exe", "Fusion Update", true},
+		{"QtWebEngineProcess", "Autodesk Fusion Render", true},
+		// Protected browsers & agent processes must NEVER be minimized even if title mentions Fusion.
+		{"chrome.exe", "Autodesk Fusion 360 Docs - Google Chrome", false},
+		{"msedge.exe", "Fusion360 Viewer", false},
+		{"Antigravity.exe", "Fusion360 task", false},
+		{"dialtone.exe", "dialtone", false},
+		{"explorer.exe", "Desktop", false},
+		{"notepad.exe", "notes.txt", false},
+	}
+	for _, tc := range cases {
+		got := shouldSuppressWindow(tc.proc, tc.title, patterns)
+		if got != tc.want {
+			t.Fatalf("shouldSuppressWindow(%q, %q) = %v, want %v", tc.proc, tc.title, got, tc.want)
+		}
+	}
+
+	ps := buildWindowsMinimizeAppsPS(patterns)
+	for _, want := range []string{"HWND_NOTOPMOST", "ShowWindowAsync(hWnd, 6)", "Fusion360", "AdskIdentityManager", "chrome", "msedge"} {
+		if !strings.Contains(ps, want) {
+			t.Fatalf("minimize PS missing %q", want)
+		}
+	}
+}
+
+func TestKioskURLMatchingAndCDPDriftRestore(t *testing.T) {
+	if !kioskURLMatches("https://build-2-1.tail3786ed.ts.net:9443", "https://build-2-1.tail3786ed.ts.net:9443/") {
+		t.Fatalf("expected trailing-slash equivalence")
+	}
+	if kioskURLMatches("about:blank", "https://assembler.dialtone.earth/loopclimber") {
+		t.Fatalf("about:blank must not match")
+	}
+	if kioskURLMatches("https://google.com/", "https://assembler.dialtone.earth/loopclimber") {
+		t.Fatalf("different host must not match")
+	}
+	if kioskURLMatches("https://assembler.dialtone.earth/other", "https://assembler.dialtone.earth/loopclimber") {
+		t.Fatalf("different path must not match")
+	}
+
+	// Start real loopback mock CDP server whose tab drifted to http://127.0.0.1:5174/
+	// and verify ensureKioskURLAndFullscreen navigates it back to spec.URL.
+	port, calls, mu, closeFn := startMockCDP(t)
+	defer closeFn()
+
+	spec := &KioskSpec{
+		Name:         "monitor-1",
+		URL:          "https://assembler.dialtone.earth/loopclimber",
+		MonitorIndex: 1,
+		DebugPort:    port,
+		EnforceURL:   true,
+	}
+	mon := MonitorInfo{Index: 1, DeviceName: `\\.\DISPLAY1`, X: -6144, Y: 0, Width: 2048, Height: 1280}
+	args := buildKioskBrowserArgs(spec, mon)
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--remote-debugging-port=") {
+		t.Fatalf("expected --remote-debugging-port when DebugPort>0: %v", args)
+	}
+
+	info, err := ensureKioskURLAndFullscreen(spec)
+	if err != nil {
+		t.Fatalf("ensureKioskURLAndFullscreen: %v", err)
+	}
+	if info["cdp_checked"] != true || info["url_matches"] != false || info["navigated"] != true {
+		t.Fatalf("unexpected CDP drift result: %+v", info)
+	}
+	mu.Lock()
+	called := strings.Join(*calls, ",")
+	mu.Unlock()
+	if !strings.Contains(called, "Page.navigate") {
+		t.Fatalf("expected Page.navigate CDP call, got %s", called)
+	}
+}
+
+func TestMatchWindowToMonitorAndWallConfig(t *testing.T) {
+	monitors := []MonitorInfo{
+		{DeviceName: `\\.\DISPLAY1`, X: -6144, Y: 0, Width: 2048, Height: 1280},
+		{DeviceName: `\\.\DISPLAY3`, X: -4096, Y: 0, Width: 2048, Height: 1280},
+		{DeviceName: `\\.\DISPLAY2`, X: -2048, Y: 0, Width: 2048, Height: 1280},
+		{DeviceName: `\\.\DISPLAY4`, Primary: true, X: 0, Y: 0, Width: 2560, Height: 1440},
+	}
+	m1, err := matchWindowToMonitor(-6140, 0, 2040, 1280, monitors)
+	if err != nil || m1.Index != 1 || m1.DeviceName != `\\.\DISPLAY1` {
+		t.Fatalf("expected monitor 1, got %+v err=%v", m1, err)
+	}
+	m3, err := matchWindowToMonitor(-2048, 0, 2048, 1280, monitors)
+	if err != nil || m3.Index != 3 || m3.DeviceName != `\\.\DISPLAY2` {
+		t.Fatalf("expected monitor 3, got %+v err=%v", m3, err)
+	}
+
+	sec, err := parseWallIntervalSec("5s", 5)
+	if err != nil || sec != 5 {
+		t.Fatalf("parseWallIntervalSec(5s) = %d, %v", sec, err)
+	}
+	if _, err := parseWallIntervalSec("1s", 5); err == nil {
+		t.Fatalf("expected error for 1s wall interval")
+	}
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	cfg := defaultWallConfig()
+	if err := saveWallConfig(cfg); err != nil {
+		t.Fatalf("saveWallConfig: %v", err)
+	}
+	loaded, err := loadWallConfig()
+	if err != nil || loaded.IntervalSec != 5 || loaded.EnsureEverySec != 30 || loaded.TaskName != defaultKioskWallTaskName {
+		t.Fatalf("unexpected wall config: %+v err=%v", loaded, err)
+	}
+
+	wallPS := buildWindowsWallInstallPS(loaded, `C:\Users\timca\.dialtone\bin\dialtone.exe`, `C:\Users\timca\.dialtone\autoscreen\kiosks\wall-watchdog.cmd`, "timca")
+	for _, want := range []string{"DialtoneAutoscreenWall", "ExecutionTimeLimit (New-TimeSpan -Days 0)", "MultipleInstances IgnoreNew", "Start-ScheduledTask", "conhost.exe"} {
+		if !strings.Contains(wallPS, want) {
+			t.Fatalf("wall install PS missing %q", want)
+		}
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"kiosk", "minimize"}, &out, &errBuf); code != 0 {
+		t.Fatalf("kiosk minimize exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"Fusion360"`) {
+		t.Fatalf("kiosk minimize output missing Fusion360 default: %s", out.String())
+	}
+}

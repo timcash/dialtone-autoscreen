@@ -9,8 +9,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
+)
+
+var (
+	reCmdDebugPort   = regexp.MustCompile(`--remote-debugging-port=(\d+)`)
+	reCmdUserDataDir = regexp.MustCompile(`--user-data-dir=(?:"([^"]+)"|([^\s]+))`)
+	reCmdHTTPURL     = regexp.MustCompile(`https?://[^\s"'<>]+`)
 )
 
 func findWindowsKioskBrowser() (string, error) {
@@ -76,6 +85,21 @@ ConvertTo-Json -InputObject @($items) -Compress
 	return sortMonitorsLeftToRight(list), nil
 }
 
+func minimizeSuppressedAppsLocal(patterns []string) ([]MinimizedWindowInfo, error) {
+	if len(patterns) == 0 {
+		return []MinimizedWindowInfo{}, nil
+	}
+	ps := buildWindowsMinimizeAppsPS(patterns)
+	var minimized []MinimizedWindowInfo
+	if _, err := runPSJSON(ps, &minimized); err != nil {
+		return nil, err
+	}
+	if minimized == nil {
+		minimized = []MinimizedWindowInfo{}
+	}
+	return minimized, nil
+}
+
 func ensureKioskLocal(spec *KioskSpec, closeLegacyProfile string, forceRestart bool) (map[string]any, error) {
 	monitors, err := enumeratePhysicalMonitors()
 	if err != nil {
@@ -113,7 +137,9 @@ public struct KRECT { public int Left; public int Top; public int Right; public 
 public class KioskWin {
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out KRECT lpRect);
 }
 "@
@@ -139,21 +165,27 @@ $existing = @(Get-CimInstance Win32_Process | Where-Object {
 })
 
 $alivePid = 0
-$onTarget = $false
+$repositioned = $false
 if (-not $forceRestart -and $existing.Count -gt 0) {
   foreach ($ep in $existing) {
     $gp = Get-Process -Id $ep.ProcessId -ErrorAction SilentlyContinue
     if ($gp -and $gp.MainWindowHandle -ne 0) {
       $alivePid = $gp.Id
+      $hwnd = $gp.MainWindowHandle
+      $isMin = [KioskWin]::IsIconic($hwnd)
       $rc = New-Object KRECT
-      if ([KioskWin]::GetWindowRect($gp.MainWindowHandle, [ref]$rc)) {
-        if ([Math]::Abs($rc.Left - $monX) -le 32 -and [Math]::Abs($rc.Top - $monY) -le 32 -and ($rc.Right - $rc.Left) -ge ($monW - 64)) {
-          $onTarget = $true
-        } else {
-          [KioskWin]::MoveWindow($gp.MainWindowHandle, $monX, $monY, $monW, $monH, $true) | Out-Null
-          [KioskWin]::ShowWindow($gp.MainWindowHandle, 3) | Out-Null
-          $onTarget = $true
+      $boundsOk = $false
+      if (-not $isMin -and [KioskWin]::GetWindowRect($hwnd, [ref]$rc)) {
+        if ([Math]::Abs($rc.Left - $monX) -le 32 -and [Math]::Abs($rc.Top - $monY) -le 32 -and ($rc.Right - $rc.Left) -ge ($monW - 64) -and ($rc.Bottom - $rc.Top) -ge ($monH - 64)) {
+          $boundsOk = $true
         }
+      }
+      if (-not $boundsOk) {
+        if ($isMin) { [KioskWin]::ShowWindow($hwnd, 9) | Out-Null }
+        [KioskWin]::MoveWindow($hwnd, $monX, $monY, $monW, $monH, $true) | Out-Null
+        [KioskWin]::ShowWindow($hwnd, 3) | Out-Null
+        [KioskWin]::SetWindowPos($hwnd, [IntPtr]::Zero, $monX, $monY, $monW, $monH, 0x0010 -bor 0x0040) | Out-Null
+        $repositioned = $true
       }
       break
     }
@@ -161,6 +193,7 @@ if (-not $forceRestart -and $existing.Count -gt 0) {
 }
 
 $action = 'healthy'
+if ($repositioned) { $action = 'repositioned' }
 if ($forceRestart -or $alivePid -eq 0) {
   foreach ($ep in $existing) {
     Stop-Process -Id $ep.ProcessId -Force -ErrorAction SilentlyContinue
@@ -217,6 +250,14 @@ if ($forceRestart -or $alivePid -eq 0) {
 	if psRes.Action == "launched" {
 		spec.LastRestartedAt = nowStr
 	}
+
+	cdpInfo, _ := ensureKioskURLAndFullscreen(spec)
+	if nav, ok := cdpInfo["navigated"].(bool); ok && nav && psRes.Action == "healthy" {
+		psRes.Action = "navigated"
+	} else if fsRestored, ok := cdpInfo["restored_fullscreen"].(bool); ok && fsRestored && psRes.Action == "healthy" {
+		psRes.Action = "restored_fullscreen"
+	}
+
 	httpCode, probeErr := probeKioskURL(spec.URL)
 	spec.LastHTTPStatus = httpCode
 	if probeErr != nil {
@@ -225,7 +266,7 @@ if ($forceRestart -or $alivePid -eq 0) {
 		spec.LastError = ""
 	}
 
-	return map[string]any{
+	out := map[string]any{
 		"ok":          true,
 		"name":        spec.Name,
 		"url":         spec.URL,
@@ -234,10 +275,198 @@ if ($forceRestart -or $alivePid -eq 0) {
 		"browser":     browserPath,
 		"monitor":     mon,
 		"interval_s":  spec.IntervalSec,
+		"debug_port":  spec.DebugPort,
 		"http_status": httpCode,
 		"http_error":  spec.LastError,
 		"checked_at":  nowStr,
-	}, nil
+	}
+	for k, v := range cdpInfo {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func captureOpenBrowsersLocal() ([]CapturedBrowserWindow, []MonitorInfo, error) {
+	monitors, err := enumeratePhysicalMonitors()
+	if err != nil {
+		return nil, nil, err
+	}
+	ps := `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public class BrowserEnumWin {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out BRECT lpRect);
+  public struct BRECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+  public static List<long[]> Collect() {
+    var list = new List<long[]>();
+    EnumWindows((hWnd, lParam) => {
+      if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+      BRECT r;
+      if (!GetWindowRect(hWnd, out r)) return true;
+      int w = r.Right - r.Left;
+      int h = r.Bottom - r.Top;
+      if (w < 200 || h < 200) return true;
+      uint pid = 0;
+      GetWindowThreadProcessId(hWnd, out pid);
+      list.Add(new long[] { hWnd.ToInt64(), (long)pid, r.Left, r.Top, w, h });
+      return true;
+    }, IntPtr.Zero);
+    return list;
+  }
+
+  public static string ReadTitle(IntPtr hWnd) {
+    int len = GetWindowTextLength(hWnd);
+    if (len <= 0) return "";
+    var sb = new StringBuilder(len + 1);
+    GetWindowText(hWnd, sb, sb.Capacity);
+    return sb.ToString();
+  }
+}
+"@
+
+$cmdMap = @{}
+$nameMap = @{}
+foreach ($p in (Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(chrome|msedge)\.exe$' })) {
+  $cmdMap[[int]$p.ProcessId] = [string]$p.CommandLine
+  $nameMap[[int]$p.ProcessId] = [string]$p.Name
+}
+
+$items = @()
+foreach ($row in [BrowserEnumWin]::Collect()) {
+  $hwndLong = $row[0]
+  $pidVal = [int]$row[1]
+  if (-not $nameMap.ContainsKey($pidVal)) { continue }
+  $title = [BrowserEnumWin]::ReadTitle([IntPtr]$hwndLong)
+  $url = ''
+  try {
+    $el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwndLong)
+    if ($el) {
+      $cond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Edit
+      )
+      $edits = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+      foreach ($ed in $edits) {
+        $nm = [string]$ed.Current.Name
+        if ($nm -match 'Address|search bar|URL') {
+          $vp = $null
+          if ($ed.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+            $cand = ([string]$vp.Current.Value).Trim()
+            if ($cand -ne '') { $url = $cand; break }
+          }
+        }
+      }
+    }
+  } catch {}
+  $items += [pscustomobject]@{
+    pid          = $pidVal
+    process      = $nameMap[$pidVal]
+    title        = $title
+    url          = $url
+    command_line = $cmdMap[$pidVal]
+    left         = [int]$row[2]
+    top          = [int]$row[3]
+    width        = [int]$row[4]
+    height       = [int]$row[5]
+  }
+}
+ConvertTo-Json -InputObject @($items) -Compress
+`
+	var raw []struct {
+		PID         int    `json:"pid"`
+		Process     string `json:"process"`
+		Title       string `json:"title"`
+		URL         string `json:"url"`
+		CommandLine string `json:"command_line"`
+		Left        int    `json:"left"`
+		Top         int    `json:"top"`
+		Width       int    `json:"width"`
+		Height      int    `json:"height"`
+	}
+	if _, err := runPSJSON(ps, &raw); err != nil {
+		return nil, monitors, err
+	}
+
+	bestByMonitor := map[int]CapturedBrowserWindow{}
+	for _, r := range raw {
+		mon, merr := matchWindowToMonitor(r.Left, r.Top, r.Width, r.Height, monitors)
+		if merr != nil {
+			continue
+		}
+		var debugPort int
+		if m := reCmdDebugPort.FindStringSubmatch(r.CommandLine); len(m) == 2 {
+			debugPort, _ = strconv.Atoi(m[1])
+		}
+		var userDataDir string
+		if m := reCmdUserDataDir.FindStringSubmatch(r.CommandLine); len(m) == 3 {
+			if m[1] != "" {
+				userDataDir = m[1]
+			} else {
+				userDataDir = m[2]
+			}
+		}
+		foundURL := strings.TrimSpace(r.URL)
+		if debugPort > 0 {
+			if tabs, terr := cdpListTabs(debugPort); terr == nil && len(tabs) > 0 && strings.TrimSpace(tabs[0].URL) != "" {
+				foundURL = strings.TrimSpace(tabs[0].URL)
+			}
+		}
+		if foundURL == "" {
+			if u := reCmdHTTPURL.FindString(r.CommandLine); u != "" {
+				foundURL = u
+			}
+		} else if !strings.Contains(foundURL, "://") && strings.Contains(foundURL, ".") {
+			foundURL = "https://" + foundURL
+		}
+
+		isFS := absInt(r.Left-mon.X) <= 16 && absInt(r.Top-mon.Y) <= 16 && r.Width >= mon.Width-16 && r.Height >= mon.Height-16
+		cand := CapturedBrowserWindow{
+			PID:           r.PID,
+			Process:       r.Process,
+			Title:         r.Title,
+			URL:           foundURL,
+			UserDataDir:   userDataDir,
+			DebugPort:     debugPort,
+			Monitor:       mon,
+			Left:          r.Left,
+			Top:           r.Top,
+			Width:         r.Width,
+			Height:        r.Height,
+			IsFullscreen:  isFS,
+			SuggestedName: fmt.Sprintf("monitor-%d", mon.Index),
+		}
+		if prev, exists := bestByMonitor[mon.Index]; !exists || (cand.Width*cand.Height) > (prev.Width*prev.Height) {
+			bestByMonitor[mon.Index] = cand
+		}
+	}
+
+	out := make([]CapturedBrowserWindow, 0, len(bestByMonitor))
+	for _, b := range bestByMonitor {
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Monitor.Index < out[j].Monitor.Index })
+	return out, monitors, nil
+}
+
+func absInt(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
 func buildWindowsKioskInstallPS(spec *KioskSpec, dtExe, cmdWrapper, user string) string {
@@ -289,6 +518,93 @@ func installKioskDaemonLocal(spec *KioskSpec) (map[string]any, error) {
 	return out, nil
 }
 
+func installKioskWallDaemonLocal(cfg *KioskWallConfig) (map[string]any, error) {
+	dtExe, err := managedDialtoneBin()
+	if err != nil {
+		home, _ := os.UserHomeDir()
+		dtExe = filepath.Join(home, ".dialtone", "bin", "dialtone.exe")
+	}
+	if err := os.MkdirAll(autoscreenKioskDir(), 0o755); err != nil {
+		return nil, err
+	}
+	wrapperPath := filepath.Join(autoscreenKioskDir(), "wall-watchdog.cmd")
+	wrapperBody := fmt.Sprintf("@echo off\r\n\"%s\" autoscreen kiosk watch --all\r\n", dtExe)
+	if err := os.WriteFile(wrapperPath, []byte(wrapperBody), 0o644); err != nil {
+		return nil, err
+	}
+	user := os.Getenv("USERNAME")
+	if user == "" {
+		user = "timca"
+	}
+	ps := buildWindowsWallInstallPS(cfg, dtExe, wrapperPath, user)
+	var out map[string]any
+	if _, err := runPSJSON(ps, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func stopKioskWallDaemonLocal(cfg *KioskWallConfig, uninstall bool) (map[string]any, error) {
+	taskName := defaultKioskWallTaskName
+	if cfg != nil && cfg.TaskName != "" {
+		taskName = cfg.TaskName
+	}
+	uninstStr := "$false"
+	if uninstall {
+		uninstStr = "$true"
+	}
+	ps := fmt.Sprintf(`
+$stopped = 0
+try { Stop-ScheduledTask -TaskName %s -ErrorAction SilentlyContinue } catch {}
+Get-CimInstance Win32_Process | Where-Object {
+  $_.CommandLine -and $_.CommandLine -match 'kiosk\s+(watch|wall)' -and $_.CommandLine -match '--all|wall-watchdog\.cmd'
+} | ForEach-Object {
+  Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+  $stopped++
+}
+$removed = $false
+if (%s) {
+  try {
+    Unregister-ScheduledTask -TaskName %s -Confirm:$false -ErrorAction Stop
+    $removed = $true
+  } catch {}
+}
+[pscustomobject]@{ ok=$true; task_name=%s; stopped=$stopped; removed_task=$removed } | ConvertTo-Json -Compress
+`, psQuote(taskName), uninstStr, psQuote(taskName), psQuote(taskName))
+	var out map[string]any
+	if _, err := runPSJSON(ps, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func inspectKioskWallStatusLocal(cfg *KioskWallConfig) map[string]any {
+	if cfg == nil {
+		cfg = defaultWallConfig()
+	}
+	ps := fmt.Sprintf(`
+$taskState = 'not_installed'
+try {
+  $t = Get-ScheduledTask -TaskName %s -ErrorAction Stop
+  $taskState = [string]$t.State
+} catch {}
+[pscustomobject]@{ task_state = $taskState } | ConvertTo-Json -Compress
+`, psQuote(cfg.TaskName))
+	var live struct {
+		TaskState string `json:"task_state"`
+	}
+	_, _ = runPSJSON(ps, &live)
+	return map[string]any{
+		"task_name":        cfg.TaskName,
+		"task_state":       live.TaskState,
+		"interval_sec":     cfg.IntervalSec,
+		"ensure_every_sec": cfg.EnsureEverySec,
+		"minimize_apps":    cfg.MinimizeApps,
+		"auto_start":       cfg.AutoStartOnBoot,
+		"updated_at":       cfg.UpdatedAt,
+	}
+}
+
 func inspectKioskStatusLocal(spec *KioskSpec, monitors []MonitorInfo) map[string]any {
 	ps := fmt.Sprintf(`
 $profLower = %s.ToLowerInvariant()
@@ -314,19 +630,23 @@ try {
 	_, _ = runPSJSON(ps, &live)
 	mon, _ := selectMonitor(monitors, spec.MonitorIndex, spec.MonitorDevice)
 	return map[string]any{
-		"name":             spec.Name,
-		"url":              spec.URL,
-		"monitor":          mon,
-		"interval_sec":     spec.IntervalSec,
-		"auto_start":       spec.AutoStartOnBoot,
-		"task_name":        spec.TaskName,
-		"task_state":       live.TaskState,
-		"running":          live.Running,
-		"pids":             live.PIDs,
-		"last_checked_at":  spec.LastCheckedAt,
-		"last_restarted":   spec.LastRestartedAt,
-		"last_http_status": spec.LastHTTPStatus,
-		"last_error":       spec.LastError,
+		"name":              spec.Name,
+		"url":               spec.URL,
+		"monitor":           mon,
+		"interval_sec":      spec.IntervalSec,
+		"debug_port":        spec.DebugPort,
+		"enforce_url":       spec.EnforceURL,
+		"minimize_apps":     spec.MinimizeApps,
+		"auto_start":        spec.AutoStartOnBoot,
+		"task_name":         spec.TaskName,
+		"task_state":        live.TaskState,
+		"running":           live.Running,
+		"pids":              live.PIDs,
+		"last_checked_at":   spec.LastCheckedAt,
+		"last_restarted":    spec.LastRestartedAt,
+		"last_observed_url": spec.LastObservedURL,
+		"last_http_status":  spec.LastHTTPStatus,
+		"last_error":        spec.LastError,
 	}
 }
 

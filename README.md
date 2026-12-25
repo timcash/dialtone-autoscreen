@@ -80,6 +80,16 @@ dialtone autoscreen tabs --node build-1
 dialtone autoscreen window --node build-1
 dialtone autoscreen type "status" --selector '[data-testid="chat-term-input"]' --enter --node build-1
 
+# Multi-monitor kiosk wall + Autodesk Fusion minimizer on legion-metal
+dialtone autoscreen monitors --node legion-metal --admin
+dialtone autoscreen kiosk capture --node legion-metal --admin
+dialtone autoscreen kiosk capture --install --relaunch --interval 5s --ensure-every 30s \
+  --minimize-apps "Fusion360,Autodesk Fusion,AdskIdentityManager,FusionLauncher,AcCefSubprocess" \
+  --node legion-metal --admin
+dialtone autoscreen kiosk wall --install --interval 5s --ensure-every 30s --node legion-metal --admin
+dialtone autoscreen kiosk minimize --node legion-metal --admin
+dialtone autoscreen kiosk status --node legion-metal --admin
+
 # Run Mode A Go repo tests and Mode B installed plugin self-test
 ./autoscreen.sh test
 dialtone autoscreen test --json --runs 3
